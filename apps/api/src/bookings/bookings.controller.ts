@@ -1,0 +1,216 @@
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import { Can } from '@nestjs/authorization';
+import { optionalIsoDate, requireIsoDate } from '../common/dates.js';
+import {
+  optionalEnum,
+  optionalString,
+  requireString,
+  requireUuid,
+  requireUuidField,
+} from '../common/validate.js';
+import { BusinessPolicy } from '../policies/business.policy.js';
+import { normalizePhone, PHONE_HINT } from '../common/phone.js';
+import { BookingsService } from './bookings.service.js';
+import { fieldError } from './messages.service.js';
+import type { AuthUser } from '../auth/auth.types.js';
+
+/**
+ * Where a booking may be recorded as having come from.
+ *
+ * Written out here rather than taken from the Prisma enum so the accepted
+ * values are visible beside the route that accepts them, and so adding a
+ * channel is a deliberate edit in two places - the database's own type and
+ * this list - rather than something a schema change does silently.
+ *
+ * Recorded by hand. Nothing in this milestone contacts any of these channels.
+ */
+const BOOKING_SOURCES = [
+  'DIRECT',
+  'AIRBNB',
+  'BOOKING_COM',
+  'AGODA',
+  'EXPEDIA',
+  'OTHER',
+] as const;
+
+/**
+ * The bookings of one workspace.
+ *
+ * Addressed by business rather than by property, like the workspace rooms
+ * routes next door, because the pilot villa has exactly one property and the
+ * screen knows which business it is in and nothing more.
+ *
+ * Authorization is the `@Can(BusinessPolicy, ...)` on each route, resolved
+ * from PostgreSQL on every request. Owner and Reception may both read and
+ * write here - taking a booking is Reception's job - so the two abilities are
+ * `viewBookings` and `createBooking`, and the service then proves the room
+ * belongs to this business's own villa. The business id in the path is an
+ * argument, never a credential.
+ */
+@Controller('businesses/:businessId/bookings')
+export class BookingsController {
+  constructor(private readonly bookings: BookingsService) {}
+
+  /**
+   * The stays that have not finished yet, soonest arrival first.
+   *
+   * `today` and `timezone` come back with them, so the screen measures
+   * "upcoming" and "the earliest possible departure" the way the property
+   * does rather than the way the browser's clock does.
+   */
+  @Can(BusinessPolicy, 'viewBookings', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Get()
+  async list(@Param('businessId') businessIdParam: string) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+    return this.bookings.listUpcoming(businessId);
+  }
+
+  /**
+   * One day at the front desk: the arrivals and the departures.
+   *
+   * `date` is optional and defaults to today on the property's own wall
+   * calendar, so the overview opens on the right day without the browser
+   * being asked what day it is. A `date` that is present but not a date is a
+   * 400 rather than a quiet fall back to today: a desk shown one day while it
+   * believes it asked for another is worse than being told to try again.
+   *
+   * `today` comes back beside `date`, which is what lets the screen label the
+   * two days it offers - today and tomorrow - in the property's terms, and
+   * what corrects a tab left open across midnight in Colombo.
+   *
+   * Reception reads this on every shift, so the ability is `viewBookings`,
+   * the same one the upcoming list uses. A departure is the one thing the
+   * upcoming list cannot show: by the morning a guest leaves, their stay is
+   * already over.
+   */
+  @Can(BusinessPolicy, 'viewBookings', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Get('day')
+  async day(
+    @Param('businessId') businessIdParam: string,
+    @Query('date') dateParam?: string,
+  ) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+    const date = optionalIsoDate(dateParam, 'date');
+
+    return this.bookings.listDay(businessId, date);
+  }
+
+  /**
+   * The rooms free for the whole of a stay.
+   *
+   * Both dates are required and both are plain calendar dates: there is no
+   * default, because guessing the dates somebody meant to type is how a
+   * guest ends up in the wrong week. A stay of less than one night is a 400
+   * with a sentence; a stay nothing is free for is a 200 carrying the dates
+   * and an empty list, which is an answer and not a failure.
+   */
+  @Can(BusinessPolicy, 'viewBookings', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Get('availability')
+  async availability(
+    @Param('businessId') businessIdParam: string,
+    @Query('arrival') arrivalParam: string,
+    @Query('departure') departureParam: string,
+  ) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+    const arrival = requireIsoDate(arrivalParam, 'arrival');
+    const departure = requireIsoDate(departureParam, 'departure');
+
+    return this.bookings.availability(businessId, arrival, departure);
+  }
+
+  /**
+   * Takes one booking.
+   *
+   * `requestKey` is the client's own id for this submission, and it is what
+   * makes the call safe to repeat: a retry after a lost response answers with
+   * the booking the first attempt made, marked `duplicate`, instead of
+   * booking the room twice. A client that sends a fresh key for a retry is
+   * asking for a second booking and will get one, so the key belongs to the
+   * submission and not to the keystroke.
+   *
+   * `source` says where the booking came from and defaults to `DIRECT`, so a
+   * client that does not send it records a booking taken at the desk - which
+   * is what every booking written before this field existed was.
+   * `channelReference` is the channel's own confirmation number: optional,
+   * and refused on a direct booking, which has no channel to confirm it.
+   *
+   * The reply is 201 in both cases, with `duplicate` saying which happened.
+   * A retry did not create anything, but it is answering the same request the
+   * client is still waiting on, and the booking it carries is the one that
+   * was made - so the screen has the reservation to show either way.
+   */
+  @Can(BusinessPolicy, 'createBooking', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Post()
+  @HttpCode(201)
+  async create(
+    @Param('businessId') businessIdParam: string,
+    @Body() body: unknown,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+
+    return this.bookings.create(actor, businessId, {
+      roomId: requireUuidField(body, 'roomId'),
+      guestName: requireString(body, 'guestName', { min: 1, max: 80 }),
+      arrival: requireIsoDate(
+        (body as Record<string, unknown> | null)?.arrival,
+        'arrival',
+      ),
+      departure: requireIsoDate(
+        (body as Record<string, unknown> | null)?.departure,
+        'departure',
+      ),
+      source: optionalEnum(body, 'source', BOOKING_SOURCES, 'DIRECT'),
+      channelReference: optionalString(body, 'channelReference', { max: 60 }),
+      guestPhone: optionalPhone((body as Record<string, unknown> | null)?.guestPhone),
+      requestKey: requireUuidField(body, 'requestKey'),
+    });
+  }
+
+  /**
+   * Cancels one booking, which frees its nights for somebody else.
+   *
+   * Owner and Reception may both do it. The booking is kept, marked
+   * CANCELLED, and drops off the upcoming list and the front desk. Repeating
+   * the call is safe: an already cancelled booking answers 200 with
+   * `alreadyCancelled: true`. A stay that has already ended is a 409.
+   */
+  @Can(BusinessPolicy, 'cancelBooking', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Post(':bookingId/cancel')
+  @HttpCode(200)
+  async cancel(
+    @Param('businessId') businessIdParam: string,
+    @Param('bookingId') bookingIdParam: string,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+    const bookingId = requireUuid(bookingIdParam, 'bookingId');
+
+    return this.bookings.cancel(actor, businessId, bookingId);
+  }
+}
+
+/**
+ * The guest's WhatsApp number, if one was given, in international form.
+ * Blank is "not given"; anything that cannot be a number is a 400 naming
+ * the field, so the form shows it beside the input.
+ */
+function optionalPhone(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+
+  const phone = typeof value === 'string' ? normalizePhone(value) : null;
+  if (!phone) throw fieldError('guestPhone', PHONE_HINT);
+  return phone;
+}

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#173f3c" />
+    <title>Offline · SeranDesk</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #f7f4ec;
+        color: #15292c;
+        font-family:
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+      }
+      main {
+        width: 100%;
+        max-width: 380px;
+        text-align: center;
+      }
+      .mark {
+        display: inline-flex;
+        width: 72px;
+        height: 72px;
+        align-items: center;
+        justify-content: center;
+        border-radius: 20px;
+        background: #173f3c;
+        color: #f7f4ec;
+      }
+      h1 {
+        margin: 24px 0 8px;
+        font-size: 22px;
+        font-weight: 650;
+      }
+      p {
+        margin: 0;
+        line-height: 1.55;
+        color: #566769;
+      }
+      button {
+        margin-top: 24px;
+        min-height: 48px;
+        width: 100%;
+        border: 0;
+        border-radius: 12px;
+        background: #135a53;
+        color: #fff;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:focus-visible {
+        outline: 3px solid #f2b389;
+        outline-offset: 2px;
+      }
+      .status {
+        margin-top: 12px;
+        font-size: 14px;
+        min-height: 1.5em;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <span class="mark" aria-hidden="true">
+        <svg
+          width="40"
+          height="40"
+          viewBox="0 0 32 32"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 4.5v3M20 4.5v3" />
+          <path d="M5.5 25.5V16a10.5 10.5 0 0 1 21 0v9.5z" />
+          <path d="M5.5 18.5h21" />
+          <path d="M11 22h.01M16 22h.01M21 22h.01" stroke-width="2.6" />
+          <path d="M16 28.5h.01" stroke-width="3" />
+        </svg>
+      </span>
+      <h1>You’re offline</h1>
+      <p>
+        SeranDesk needs the internet to show bookings and bills as they are right now. Check the
+        Wi-Fi or mobile data, then try again.
+      </p>
+      <button type="button" id="retry">Try again</button>
+      <p class="status" id="status" role="status"></p>
+    </main>
+    <script>
+      (function () {
+        var button = document.getElementById('retry');
+        var status = document.getElementById('status');
+        function retry() {
+          if (navigator.onLine === false) {
+            status.textContent = 'Still no connection.';
+            return;
+          }
+          status.textContent = 'Reconnecting…';
+          location.reload();
+        }
+        button.addEventListener('click', retry);
+        // Back online by itself: try straight away.
+        window.addEventListener('online', function () {
+          location.reload();
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,42 @@
+{
+  "name": "serandesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SeranDesk - villa and restaurant operations platform. First property: YARA RETREAT, Hiriketiya.",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "setup": "npm install && npm run db:deploy && npm run db:seed",
+    "env:pull": "neon env pull",
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "npm run dev --workspace @serandesk/api",
+    "dev:web": "npm run dev --workspace @serandesk/web",
+    "build": "npm run build --workspace @serandesk/api && npm run build --workspace @serandesk/web",
+    "lint": "npm run lint --workspace @serandesk/api && npm run lint --workspace @serandesk/web",
+    "test": "npm run test --workspace @serandesk/api",
+    "test:integration": "npm run test:integration --workspace @serandesk/api",
+    "db:deploy": "npm run db:deploy --workspace @serandesk/api",
+    "db:migrate": "npm run db:migrate --workspace @serandesk/api",
+    "db:seed": "npm run db:seed --workspace @serandesk/api",
+    "db:status": "npm run db:status --workspace @serandesk/api",
+    "db:studio": "npm run db:studio --workspace @serandesk/api",
+    "db:verify": "npm run db:verify --workspace @serandesk/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "allowScripts": {
+    "@prisma/client@6.19.3": true,
+    "prisma@6.19.3": true,
+    "@prisma/engines@6.19.3": true,
+    "esbuild@0.28.2": true
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.7",
+    "@neon/env": "^2.1.10"
+  }
+}

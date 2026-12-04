@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+/*
+ * SeranDesk theme tokens.
+ *
+ * The product is sold to independent villas and restaurants, so the identity
+ * here is SeranDesk's and nobody else's: a warm ivory canvas, deep ink text,
+ * one lagoon teal that every primary action shares, and apricot kept for the
+ * few places that genuinely need attention. A business supplies its own name
+ * as content; it never supplies the colours.
+ *
+ * The older names (sand, porcelain, ink, lagoon, apricot) are kept because
+ * screens outside this redesign still use them.
+ */
+@theme {
+  /* Lagoon: every primary action, and the brand panel behind the account screens. */
+  --color-lagoon: #135a53;
+  --color-lagoon-dark: #0f4a45;
+  --color-lagoon-deep: #0c3b37;
+  /* The signed-in sidebar. Deep enough to sit behind ivory type at 11.6:1,
+     warm enough that it reads as the same teal as the primary action. */
+  --color-lagoon-night: #173f3c;
+
+  /* Warm ivory canvas and the deeper tone used for hairlines and wells. */
+  --color-sand: #f7f4ec;
+  --color-sand-deep: #e6e0d1;
+  --color-sand-soft: #f1ece0;
+  --color-porcelain: #ffffff;
+
+  /* Deep ink for type; the soft tone still clears 4.5:1 on ivory. */
+  --color-ink: #15292c;
+  --color-ink-soft: #566769;
+
+  /* Attention only. Rust carries the few genuine error marks. */
+  --color-apricot: #f2b389;
+  --color-rust: #8c3a1e;
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  /* Expressive display face, for headings only. */
+  --font-display: var(--font-fraunces), ui-serif, Georgia, serif;
+}
+
+html {
+  background-color: var(--color-sand);
+}
+
+body {
+  background-color: var(--color-sand);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+/*
+ * Email addresses and business names arrive from people, not from us, and a
+ * long one with no spaces (a 120-character address) used to push the card it
+ * sits in past the edge of the screen. `anywhere` lets the browser break such
+ * a run at any point, but only when it would otherwise overflow.
+ */
+.break-anywhere {
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The display face is set at large sizes, where Fraunces' default optical
+ * size and softness read as fussy. These settle it down and keep the
+ * headings calm.
+ */
+.font-display {
+  font-family: var(--font-display);
+  font-variation-settings: "SOFT" 20, "WONK" 0, "opsz" 36;
+  letter-spacing: -0.015em;
+}
+
+/*
+ * Focus has to survive a busy shift on a sunlit terrace, so it is a solid
+ * two-pixel ring rather than a tint. `*-on-dark` is the same ring in ivory,
+ * for controls sitting on the lagoon brand panel.
+ */
+@utility focus-ring {
+  &:focus-visible {
+    outline: 2px solid var(--color-lagoon);
+    outline-offset: 2px;
+    border-radius: 0.5rem;
+  }
+}
+
+@utility focus-ring-on-dark {
+  &:focus-visible {
+    outline: 2px solid var(--color-sand);
+    outline-offset: 2px;
+    border-radius: 0.5rem;
+  }
+}
