@@ -169,11 +169,14 @@ function VerifyEmail() {
             )}
           </div>
 
-          <p className="mt-7 border-t border-sand-deep pt-5 text-xs leading-relaxed text-ink-soft">
-            Running SeranDesk locally? No email is actually delivered in development. Open{' '}
-            <code className="font-mono break-anywhere">http://localhost:4000/api/dev/mail</code> to
-            read the link.
-          </p>
+          {/* Only in development: a deployed SeranDesk delivers real email. */}
+          {process.env.NODE_ENV !== 'production' && (
+            <p className="mt-7 border-t border-sand-deep pt-5 text-xs leading-relaxed text-ink-soft">
+              Running SeranDesk locally? No email is actually delivered in development. Open{' '}
+              <code className="font-mono break-anywhere">http://localhost:4000/api/dev/mail</code>{' '}
+              to read the link.
+            </p>
+          )}
 
           <div className="mt-2">
             <TextLink href="/login">Back to sign in</TextLink>

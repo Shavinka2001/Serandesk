@@ -66,6 +66,12 @@ npm run db:verify
 > the API is running it holds Prisma's database engine file open, and the
 > install fails with an `EPERM ... rename` error.
 
+## Deploying
+
+[DEPLOY.md](DEPLOY.md) walks through a free deployment: Neon `production`,
+the API on Render (`render.yaml`), the staff screens on Vercel, and real email
+through Gmail SMTP.
+
 ## Email in development
 
 **No email is delivered to a real mailbox.** There are no mail credentials in
@@ -76,8 +82,9 @@ locally instead, and you read them in one of two places:
 - or the files written to `apps/api/.mail-preview/`
 
 The API log also prints each link as it is created. This is a development aid
-and is **not** evidence that email delivery works. Real delivery needs an SMTP
-or provider credential and a transport in `apps/api/src/mail/mail.service.ts`.
+and is **not** evidence that email delivery works. Real delivery is
+`MAIL_TRANSPORT=smtp` with the `SMTP_*` and `MAIL_FROM` settings: see
+[DEPLOY.md](DEPLOY.md).
 
 ## Trying the three journeys
 

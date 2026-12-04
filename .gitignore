@@ -12,3 +12,5 @@ coverage/
 .neon
 .env.test
 .mail-preview/
+.env.*
+!.env.example

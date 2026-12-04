@@ -136,27 +136,29 @@ export class CheckOutService {
     // The record this call wrote, or null when the stay was already out.
     const written = await this.prisma.$transaction(
       async (tx) => {
-        // One round trip for the lock and both facts it guards: whether the
-        // guest is checked in, and whether they are already out. Only the
-        // booking row is locked; the check-in and check-out rows are keyed by
-        // it, so nothing can add or remove them past this lock.
-        const [row] = await tx.$queryRaw<
-          {
-            status: BookingStatus;
-            departure_date: Date;
-            checked_in: boolean;
-            checked_out: boolean;
-          }[]
-        >`
-          SELECT b."status", b."departure_date",
-                 ci."booking_id" IS NOT NULL AS "checked_in",
-                 co."booking_id" IS NOT NULL AS "checked_out"
-          FROM "booking" b
-          LEFT JOIN "guest_check_in" ci ON ci."booking_id" = b."id"
-          LEFT JOIN "guest_check_out" co ON co."booking_id" = b."id"
-          WHERE b."id" = ${stay.id}::uuid
-          FOR UPDATE OF b
+        // The booking row is locked first. The check-in and check-out are
+        // read by a second statement, after the lock, on purpose: a row-locking
+        // SELECT that waited for a colleague's check-out to commit re-reads
+        // only the locked row itself, and would still see the joined
+        // check-out as absent from the moment it started. Two desks pressing
+        // at once would then both try to write one. A fresh statement sees
+        // what was committed while it waited.
+        const [locked] = await tx.$queryRaw<{ status: BookingStatus; departure_date: Date }[]>`
+          SELECT "status", "departure_date"
+          FROM "booking" WHERE "id" = ${stay.id}::uuid
+          FOR UPDATE
         `;
+        const checkIn = locked
+          ? await tx.guestCheckIn.findUnique({
+              where: { bookingId: stay.id },
+              select: { checkOut: { select: { bookingId: true } } },
+            })
+          : null;
+        const row = locked && {
+          ...locked,
+          checked_in: checkIn !== null,
+          checked_out: checkIn?.checkOut != null,
+        };
 
         if (!row || row.status !== BookingStatus.CONFIRMED) {
           throw new ConflictException(
@@ -175,8 +177,8 @@ export class CheckOutService {
         // check-out that succeeded always succeeds.
         if (row.checked_out) return null;
 
-        const locked = await this.bills.lockAndView(tx, stay);
-        const current = locked.view;
+        const bill = await this.bills.lockAndView(tx, stay);
+        const current = bill.view;
 
         if (current.status !== 'FINAL' && current.problems.length > 0) {
           throw new ConflictException(current.problems[0]);
@@ -214,7 +216,7 @@ export class CheckOutService {
           );
         }
 
-        const { invoiceNumber } = await this.bills.finalizeWithin(tx, actor, stay, locked);
+        const { invoiceNumber } = await this.bills.finalizeWithin(tx, actor, stay, bill);
 
         const record = await tx.guestCheckOut.create({
           data: {

@@ -25,4 +25,18 @@ export class HealthController {
       checkedAt: new Date().toISOString(),
     };
   }
+
+  /**
+   * Is the process up? Answers without touching the database, on purpose.
+   *
+   * This is what an uptime pinger calls every few minutes to keep a free host
+   * from putting the API to sleep. If it went to the database, the database
+   * would never get to scale to zero either, and a free Neon project would
+   * spend its whole month of compute keeping itself awake for the pinger.
+   */
+  @Public()
+  @Get('live')
+  live() {
+    return { status: 'ok', service: 'serandesk-api' };
+  }
 }

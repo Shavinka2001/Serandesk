@@ -1,0 +1,63 @@
+# Render Blueprint for the SeranDesk API (free plan).
+#
+# Render reads this when you choose New > Blueprint and pick this repository.
+# Secrets are marked `sync: false`: Render asks for each one when the
+# blueprint is first applied, and they never live in this file.
+#
+# Singapore, because the Neon database is in aws-ap-southeast-1: every query
+# is a round trip, and a check-out makes a dozen of them.
+#
+# The free plan sleeps after 15 minutes without a request. A free uptime
+# pinger (cron-job.org or UptimeRobot) calling /api/health/live every 10
+# minutes keeps it awake - that endpoint never touches the database, so the
+# database still scales to zero between real requests. See DEPLOY.md.
+services:
+  - type: web
+    name: serandesk-api
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    # The monorepo installs from its root, so both workspaces resolve.
+    # --include=dev because the Nest CLI and the Prisma CLI that build the
+    # API are dev dependencies, and NODE_ENV=production would skip them.
+    buildCommand: npm ci --include=dev && npm run build --workspace @serandesk/api
+    startCommand: cd apps/api && node dist/main
+    healthCheckPath: /api/health/live
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      # Neon production branch: pooled for the API, direct for Prisma.
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      # The staff app's address, e.g. https://serandesk.vercel.app. Sign-in,
+      # CSRF and every link in an email are built from it.
+      - key: APP_URL
+        sync: false
+      # This API's own address, e.g. https://serandesk-api.onrender.com.
+      # The iCal addresses given to Airbnb and Booking.com are built from it.
+      - key: API_PUBLIC_URL
+        sync: false
+      # Real email, through Gmail with an App Password.
+      - key: MAIL_TRANSPORT
+        value: smtp
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "465"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      # e.g. SeranDesk <you@gmail.com> - Gmail sends as the signed-in address.
+      - key: MAIL_FROM
+        sync: false
+      # Every 30 minutes rather than 15 on the free database: each round
+      # wakes the database, and the free plan has 100 compute-hours a month.
+      - key: ICAL_SYNC_MINUTES
+        value: "30"

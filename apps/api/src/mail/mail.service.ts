@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Mailer } from '@nestjs/mail';
 
 export type MailMessage = {
   to: string;
@@ -14,19 +15,18 @@ export type MailMessage = {
 };
 
 /**
- * Outbound email.
+ * Outbound email, chosen by `MAIL_TRANSPORT`:
  *
- * NOTHING IS DELIVERED TO A REAL MAILBOX in either transport below. Both are
- * development aids, and both are chosen by `MAIL_TRANSPORT`:
- *
+ *   smtp     DELIVERS to the real mailbox, through the SMTP server configured
+ *            in MailModule. What production uses.
  *   preview  writes each message to apps/api/.mail-preview/ and logs its link.
  *            Readable through the dev-only endpoint GET /api/dev/mail.
+ *            Nothing is delivered. The default, for local development.
  *   memory   keeps messages in process only, for integration tests.
  *
- * Real delivery needs an SMTP or API credential and a provider transport
- * (@nestjs/mail ships SMTP, Resend, Postmark, SendGrid and SES). That is
- * deliberately not wired up here: it would need secrets this milestone does
- * not have, and a local inbox is what makes the flows testable offline.
+ * The last 100 messages are kept in memory whatever the transport, for the
+ * tests; their links are logged only by `preview`, because in production a
+ * link in the log is a working token for somebody else's account.
  */
 @Injectable()
 export class MailService {
@@ -37,12 +37,22 @@ export class MailService {
   private readonly messages: MailMessage[] = [];
   private static readonly MAX_KEPT = 100;
 
-  constructor(private readonly config: ConfigService) {
+  constructor(
+    private readonly config: ConfigService,
+    private readonly mailer: Mailer,
+  ) {
     this.transport = this.config.get<string>('MAIL_TRANSPORT') ?? 'preview';
     this.previewDir = resolve(process.cwd(), '.mail-preview');
+
+    if (this.config.get<string>('NODE_ENV') === 'production' && this.transport !== 'smtp') {
+      this.logger.warn(
+        `MAIL_TRANSPORT is "${this.transport}" in production: no email will reach anyone, ` +
+          'so nobody can confirm an address or accept an invitation. Set MAIL_TRANSPORT=smtp.',
+      );
+    }
   }
 
-  /** True when mail is captured locally rather than delivered. Always true today. */
+  /** True when mail is captured locally rather than delivered. */
   get isLocalOnly(): boolean {
     return this.transport === 'preview' || this.transport === 'memory';
   }
@@ -56,6 +66,21 @@ export class MailService {
     }
 
     if (this.transport === 'memory') return;
+
+    if (this.transport === 'smtp') {
+      // Kept in memory only, never on disk. A failure is thrown to the
+      // caller: an invitation that did not go must not be reported as sent.
+      try {
+        await this.mailer.send({ to: stored.to, subject: stored.subject, text: stored.text });
+        this.logger.log(`Mail sent: "${stored.subject}"`);
+      } catch (error) {
+        this.logger.error(
+          `Mail to the SMTP server failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+        );
+        throw error;
+      }
+      return;
+    }
 
     // The link is logged because that is how a developer completes the flow
     // locally. It is a single-use token for an address the developer controls
