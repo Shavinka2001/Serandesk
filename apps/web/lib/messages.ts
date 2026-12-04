@@ -43,6 +43,9 @@ export type Context =
   | 'guest-phone'
   | 'message-log'
   | 'save-check-in'
+  | 'check-out'
+  | 'save-check-out'
+  | 'undo-check-out'
   | 'channels'
   | 'add-channel'
   | 'sync-channel'
@@ -81,6 +84,10 @@ const FALLBACK: Record<Context, string> = {
   'check-in': 'We could not open this guest’s check-in just now.',
   'save-check-in':
     'We could not save the check-in just now. Nothing was lost: try again in a moment.',
+  'check-out': 'We could not open this guest’s check-out just now.',
+  'save-check-out':
+    'We could not check the guest out just now. Nothing was changed: try again in a moment.',
+  'undo-check-out': 'We could not undo the check-out just now. Please try again in a moment.',
   channels: 'We could not load this room’s channel calendars just now.',
   'add-channel': 'We could not add that calendar just now. Please try again in a moment.',
   'sync-channel': 'We could not sync that calendar just now. Please try again in a moment.',

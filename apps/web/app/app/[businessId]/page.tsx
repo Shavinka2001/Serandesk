@@ -19,6 +19,7 @@ import {
 } from '../../components/workspace';
 import { formatCheckedIn } from '@/lib/check-in';
 import { CheckInSheet } from './check-in-sheet';
+import { CheckOutSheet } from './check-out-sheet';
 import { WhatsAppSheet } from './whatsapp-sheet';
 import { BillSheet } from './bill-sheet';
 import { WhatsAppIcon } from '../../components/sheet';
@@ -121,6 +122,10 @@ function FrontDesk() {
   /** The arrival whose check-in sheet is open, if any. */
   const [checkingIn, setCheckingIn] = useState<Booking | null>(null);
   const closeCheckIn = useCallback(() => setCheckingIn(null), []);
+
+  /** The departing guest whose check-out sheet is open, if any. */
+  const [checkingOut, setCheckingOut] = useState<Booking | null>(null);
+  const closeCheckOut = useCallback(() => setCheckingOut(null), []);
 
   /** The guest whose WhatsApp sheet is open, if any. */
   const [messaging, setMessaging] = useState<{ booking: Booking; kind?: MessageKind } | null>(null);
@@ -332,6 +337,7 @@ function FrontDesk() {
           when={when}
           turnoverRoomIds={turnoverRoomIds}
           direction="departure"
+          onCheckOut={setCheckingOut}
           onMessage={openMessaging}
           onBill={setBilling}
         />
@@ -347,6 +353,23 @@ function FrontDesk() {
           booking={checkingIn}
           onClose={closeCheckIn}
           onSaved={applySaved}
+        />
+      )}
+
+      {checkingOut && (
+        <CheckOutSheet
+          businessId={businessId}
+          booking={checkingOut}
+          onClose={closeCheckOut}
+          onChanged={applySaved}
+          onOpenBill={(booking) => {
+            setCheckingOut(null);
+            setBilling(booking);
+          }}
+          onSendWhatsApp={(booking, kind) => {
+            setCheckingOut(null);
+            setMessaging({ booking, kind });
+          }}
         />
       )}
 
@@ -449,6 +472,7 @@ function DayList({
   action,
   mayBook = false,
   onCheckIn,
+  onCheckOut,
   onMessage,
   onBill,
 }: {
@@ -463,6 +487,8 @@ function DayList({
   mayBook?: boolean;
   /** Opens the check-in for an arrival; absent where check-in is not open. */
   onCheckIn?: (booking: Booking) => void;
+  /** Opens the check-out for a departing guest. */
+  onCheckOut?: (booking: Booking) => void;
   /** Opens the WhatsApp sheet for a guest. */
   onMessage?: (booking: Booking) => void;
   /** Opens the guest's bill. */
@@ -495,6 +521,7 @@ function DayList({
                 direction={direction}
                 turnover={turnoverRoomIds.has(booking.roomId)}
                 onCheckIn={onCheckIn}
+                onCheckOut={onCheckOut}
                 onMessage={onMessage}
                 onBill={onBill}
               />
@@ -523,6 +550,7 @@ function DayEntry({
   direction,
   turnover,
   onCheckIn,
+  onCheckOut,
   onMessage,
   onBill,
 }: {
@@ -530,10 +558,14 @@ function DayEntry({
   direction: 'arrival' | 'departure';
   turnover: boolean;
   onCheckIn?: (booking: Booking) => void;
+  onCheckOut?: (booking: Booking) => void;
   onMessage?: (booking: Booking) => void;
   onBill?: (booking: Booking) => void;
 }) {
   const checkedIn = booking.checkedInAt !== null;
+  const checkedOut = booking.checkedOutAt !== null;
+  // Only a guest who was checked in can be checked out; the API holds that.
+  const offerCheckOut = direction === 'departure' && onCheckOut !== undefined && checkedIn;
   const offerCheckIn = direction === 'arrival' && onCheckIn !== undefined;
   // A bill is for a guest who is staying or leaving, not one still to arrive.
   const offerBill = onBill !== undefined && (direction === 'departure' || checkedIn);
@@ -541,7 +573,11 @@ function DayEntry({
   return (
     <article
       className={`rounded-2xl border bg-porcelain px-4 py-3.5 transition-colors ${
-        checkedIn && direction === 'arrival' ? 'border-lagoon/30' : 'border-sand-deep/70'
+        checkedOut
+          ? 'border-sand-deep/50 bg-porcelain/70'
+          : checkedIn && direction === 'arrival'
+            ? 'border-lagoon/30'
+            : 'border-sand-deep/70'
       }`}
     >
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -584,7 +620,46 @@ function DayEntry({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-end">
-          {direction === 'arrival' && checkedIn && (
+          {checkedOut && (
+            <CheckedOutBadge
+              at={booking.checkedOutAt!}
+              guestName={booking.guestName}
+              onOpen={onCheckOut ? () => onCheckOut(booking) : undefined}
+            />
+          )}
+
+          {offerCheckOut && !checkedOut && (
+            <div className="shrink-0">
+              <button
+                type="button"
+                onClick={() => onCheckOut!(booking)}
+                aria-label={`Check out ${booking.guestName}`}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-lagoon px-4 text-sm font-semibold text-porcelain transition-colors hover:bg-lagoon-dark focus-ring sm:w-auto"
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  aria-hidden="true"
+                  className="size-4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={1.8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12 4h2.5A1.5 1.5 0 0116 5.5v9a1.5 1.5 0 01-1.5 1.5H12M8 6.5L4.5 10 8 13.5M4.5 10H12" />
+                </svg>
+                Check out
+              </button>
+            </div>
+          )}
+
+          {/* A departure the desk never checked in: there is nothing to check
+              out, and saying so beats a button that would only be refused. */}
+          {direction === 'departure' && !checkedIn && (
+            <span className="text-xs text-ink-soft">Not checked in</span>
+          )}
+
+          {direction === 'arrival' && checkedIn && !checkedOut && (
             <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-end">
               <CheckedInBadge at={booking.checkedInAt!} />
               {onCheckIn && (
@@ -683,6 +758,53 @@ function MessageButton({
         </span>
       )}
     </button>
+  );
+}
+
+/**
+ * A guest who has left, with the time. A button when the check-out can be
+ * opened from here - to see what was owed, or to undo it.
+ */
+function CheckedOutBadge({
+  at,
+  guestName,
+  onOpen,
+}: {
+  at: string;
+  guestName: string;
+  onOpen?: () => void;
+}) {
+  const content = (
+    <>
+      <svg
+        viewBox="0 0 16 16"
+        aria-hidden="true"
+        className="size-3.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M3.5 8.5l3 3 6-6.5" />
+      </svg>
+      Checked out {formatCheckedIn(at)}
+    </>
+  );
+  const style =
+    'inline-flex items-center gap-1.5 rounded-full bg-ink/8 px-2.5 py-1 text-xs font-semibold text-ink-soft';
+
+  return onOpen ? (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={`${style} min-h-8 transition-colors hover:bg-ink/12 focus-ring`}
+    >
+      {content}
+      <span className="sr-only">, open {guestName}&rsquo;s check-out</span>
+    </button>
+  ) : (
+    <span className={style}>{content}</span>
   );
 }
 

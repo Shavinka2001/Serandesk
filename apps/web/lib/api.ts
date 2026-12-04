@@ -115,6 +115,8 @@ export type Booking = {
   imported: boolean;
   /** When the guest checked in at the desk; null until then. */
   checkedInAt: string | null;
+  /** When the guest checked out; null while they are still in house. */
+  checkedOutAt: string | null;
   /** The guest's WhatsApp number in international form ("+94771234567"), or null. */
   guestPhone: string | null;
   /** Which WhatsApp messages have been opened for this stay, each once. */
@@ -234,6 +236,16 @@ export type GuestMessage = {
   kind: MessageKind;
   sentAt: string;
   sentBy: { id: string; name: string } | null;
+};
+
+/** What was recorded when the guest left. */
+export type CheckOutRecord = {
+  checkedOutAt: string;
+  checkedOutBy: { id: string; name: string } | null;
+  /** Rupee cents still owed when the guest left; 0 when settled in full. */
+  balanceDue: number;
+  /** How that balance will be settled; null when nothing was owed. */
+  balanceNote: string | null;
 };
 
 export type IdentityDocument = 'PASSPORT' | 'NATIONAL_ID' | 'DRIVING_LICENCE';
@@ -583,6 +595,37 @@ export const api = {
     call<{ booking: Booking; checkIn: CheckInRecord; firstCheckIn: boolean }>(
       `/businesses/${businessId}/bookings/${bookingId}/check-in`,
       { method: 'PUT', body },
+    ),
+
+  /** A stay, its bill, and its check-out (null until the guest leaves). */
+  checkOutStatus: (businessId: string, bookingId: string) =>
+    call<{ booking: Booking; checkOut: CheckOutRecord | null; bill: Bill; today: string }>(
+      `/businesses/${businessId}/bookings/${bookingId}/check-out`,
+    ),
+
+  /**
+   * Checks the guest out and finalises the bill with it. Safe to repeat: a
+   * stay already checked out answers `alreadyCheckedOut: true`.
+   *
+   * `expectedDue` is the balance on screen, in cents: if the bill changed
+   * since, the API answers 409 rather than settle a figure nobody saw. A
+   * balance left owing needs `balanceNote` (a 400 on that field otherwise).
+   */
+  checkOut: (
+    businessId: string,
+    bookingId: string,
+    body: { balanceNote?: string | null; expectedDue: number | null },
+  ) =>
+    call<{ booking: Booking; checkOut: CheckOutRecord; bill: Bill; alreadyCheckedOut: boolean }>(
+      `/businesses/${businessId}/bookings/${bookingId}/check-out`,
+      { method: 'POST', body },
+    ),
+
+  /** Undoes a check-out pressed by mistake. The bill stays final. Safe to repeat. */
+  undoCheckOut: (businessId: string, bookingId: string) =>
+    call<{ booking: Booking; undone: boolean }>(
+      `/businesses/${businessId}/bookings/${bookingId}/check-out`,
+      { method: 'DELETE' },
     ),
 
   menu: (businessId: string) => call<{ items: MenuItem[] }>(`/businesses/${businessId}/menu`),

@@ -174,7 +174,7 @@ describe('guest check-out', () => {
       await villa.client.put(`${path}/check-in`, checkInForm);
 
       const response = await villa.client.post(`${path}/check-out`, {});
-      expect(response.body).toEqual({});
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
       expect(response.body.checkOut.balanceDue).toBe(0);
       expect(response.body.bill.status).toBe('FINAL');
     });
@@ -350,10 +350,11 @@ describe('guest check-out', () => {
       await pay(villa.client, path, '10000');
 
       const first = await villa.client.post(`${path}/check-out`, {});
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
       // Even with a stale expectation: a retry of a success is a success.
       const second = await villa.client.post(`${path}/check-out`, { expectedDue: 123 });
 
-      expect(second.body).toEqual({});
+      expect(second.status, JSON.stringify(second.body)).toBe(200);
       expect(second.body.alreadyCheckedOut).toBe(true);
       expect(second.body.checkOut.checkedOutAt).toBe(first.body.checkOut.checkedOutAt);
       expect(await auditCount('booking.checked_out')).toBe(1);

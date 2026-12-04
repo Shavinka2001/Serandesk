@@ -190,6 +190,7 @@ function sampleBooking(): Booking {
     cancelledAt: null,
     imported: false,
     checkedInAt: null,
+    checkedOutAt: null,
     guestPhone: null,
     messagesSent: [],
     createdAt: today,

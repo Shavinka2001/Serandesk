@@ -110,6 +110,14 @@ const BILL_INCLUDE = {
 
 type BillRow = Prisma.BillGetPayload<{ include: typeof BILL_INCLUDE }>;
 
+/** The bill row as locked in a transaction, with the view read under that lock. */
+export type LockedBill = {
+  status: BillStatus;
+  invoiceNumber: string | null;
+  lockedRate: number | null;
+  view: BillView;
+};
+
 /** A stay as the bill needs it. Check-out builds one for its own transaction. */
 export type BillStay = {
   id: string;
@@ -429,7 +437,7 @@ export class BillsService {
 
     let alreadyFinal = false;
     await this.prisma.$transaction(async (tx) => {
-      alreadyFinal = !(await this.finalizeLocked(tx, actor, stay));
+      alreadyFinal = !(await this.finalizeLocked(tx, actor, stay)).finalizedNow;
     });
 
     return { bill: await this.view(stay.id), alreadyFinal };
@@ -451,37 +459,49 @@ export class BillsService {
    * transaction, so nothing can be added or paid between this read and the
    * caller's commit.
    */
-  async lockAndView(tx: Prisma.TransactionClient, stay: BillStay): Promise<BillView> {
-    await this.lockBill(tx, stay);
-    return this.view(stay.id, tx);
+  async lockAndView(tx: Prisma.TransactionClient, stay: BillStay): Promise<LockedBill> {
+    const locked = await this.lockBill(tx, stay);
+    return { ...locked, view: await this.view(stay.id, tx) };
   }
 
   /**
-   * Finalises the bill inside the caller's transaction, if it is still open.
-   * True when this call finalised it; false when it was already final.
+   * Finalises the bill inside the caller's transaction, if it is still open,
+   * from what `lockAndView` read under the same lock - so it is not read a
+   * second time. `finalizedNow` is true when this call finalised it.
    */
   async finalizeWithin(
     tx: Prisma.TransactionClient,
     actor: AuthUser,
     stay: BillStay,
-  ): Promise<{ bill: BillView; finalizedNow: boolean }> {
-    const finalizedNow = await this.finalizeLocked(tx, actor, stay);
-    return { bill: await this.view(stay.id, tx), finalizedNow };
+    locked: LockedBill,
+  ): Promise<{ finalizedNow: boolean; invoiceNumber: string | null }> {
+    return this.finalizeLocked(tx, actor, stay, locked);
+  }
+
+  /** The bill as the desk reads it, outside any transaction. */
+  async viewOf(bookingId: string): Promise<BillView> {
+    return this.view(bookingId);
   }
 
   /**
    * Locks the bill and finalises it. False when it was already final, and
    * nothing was written. Refused with the first problem while it has one.
+   *
+   * `locked` is the bill already read under this transaction's lock, when
+   * the caller has it; otherwise it is locked and read here.
    */
   private async finalizeLocked(
     tx: Prisma.TransactionClient,
     actor: AuthUser,
     stay: BillStay,
-  ): Promise<boolean> {
-    const bill = await this.lockBill(tx, stay);
-    if (bill.status === BillStatus.FINAL) return false;
+    locked?: LockedBill,
+  ): Promise<{ finalizedNow: boolean; invoiceNumber: string | null }> {
+    const bill = locked ?? (await this.lockBill(tx, stay));
+    if (bill.status === BillStatus.FINAL) {
+      return { finalizedNow: false, invoiceNumber: bill.invoiceNumber };
+    }
 
-    const current = await this.view(stay.id, tx);
+    const current = locked?.view ?? (await this.view(stay.id, tx));
     if (current.problems.length > 0) throw new ConflictException(current.problems[0]);
 
     const rate =
@@ -526,7 +546,7 @@ export class BillsService {
       tx,
     );
 
-    return true;
+    return { finalizedNow: true, invoiceNumber };
   }
 
   /** Owner only. Opens a final bill for correction; it keeps its number and rate. */

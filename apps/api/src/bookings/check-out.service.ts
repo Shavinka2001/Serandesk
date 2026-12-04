@@ -109,14 +109,13 @@ export class CheckOutService {
     today: IsoDate;
   }> {
     const stay = await this.requireStay(businessId, bookingId);
-    const { bill } = await this.bills.read(businessId, stay.id);
+    const [{ bill }, booking, checkOut] = await Promise.all([
+      this.bills.read(businessId, stay.id),
+      this.bookings.readBooking(stay.id),
+      this.readRecord(stay.id),
+    ]);
 
-    return {
-      booking: await this.bookings.readBooking(stay.id),
-      checkOut: await this.readRecord(stay.id),
-      bill,
-      today: todayInZone(stay.timezone),
-    };
+    return { booking, checkOut, bill, today: todayInZone(stay.timezone) };
   }
 
   async checkOut(
@@ -134,115 +133,141 @@ export class CheckOutService {
     await this.bills.prepareForCheckOut(stay);
     const today = todayInZone(stay.timezone);
 
-    const alreadyCheckedOut = await this.prisma.$transaction(async (tx) => {
-      const [row] = await tx.$queryRaw<{ status: BookingStatus; departure_date: Date }[]>`
-        SELECT "status", "departure_date"
-        FROM "booking" WHERE "id" = ${stay.id}::uuid
-        FOR UPDATE
-      `;
+    // The record this call wrote, or null when the stay was already out.
+    const written = await this.prisma.$transaction(
+      async (tx) => {
+        // One round trip for the lock and both facts it guards: whether the
+        // guest is checked in, and whether they are already out. Only the
+        // booking row is locked; the check-in and check-out rows are keyed by
+        // it, so nothing can add or remove them past this lock.
+        const [row] = await tx.$queryRaw<
+          {
+            status: BookingStatus;
+            departure_date: Date;
+            checked_in: boolean;
+            checked_out: boolean;
+          }[]
+        >`
+          SELECT b."status", b."departure_date",
+                 ci."booking_id" IS NOT NULL AS "checked_in",
+                 co."booking_id" IS NOT NULL AS "checked_out"
+          FROM "booking" b
+          LEFT JOIN "guest_check_in" ci ON ci."booking_id" = b."id"
+          LEFT JOIN "guest_check_out" co ON co."booking_id" = b."id"
+          WHERE b."id" = ${stay.id}::uuid
+          FOR UPDATE OF b
+        `;
 
-      if (!row || row.status !== BookingStatus.CONFIRMED) {
-        throw new ConflictException(
-          'This booking has been cancelled, so there is no guest to check out.',
-        );
-      }
+        if (!row || row.status !== BookingStatus.CONFIRMED) {
+          throw new ConflictException(
+            'This booking has been cancelled, so there is no guest to check out.',
+          );
+        }
 
-      const checkIn = await tx.guestCheckIn.findUnique({
-        where: { bookingId: stay.id },
-        select: { bookingId: true, checkOut: { select: { bookingId: true } } },
-      });
+        if (!row.checked_in) {
+          throw new ConflictException(
+            'This guest was never checked in, so they cannot be checked out.',
+          );
+        }
 
-      if (!checkIn) {
-        throw new ConflictException(
-          'This guest was never checked in, so they cannot be checked out.',
-        );
-      }
+        // Already done: the first press is the one that happened. Answered
+        // before anything about the balance is looked at, so a retry of a
+        // check-out that succeeded always succeeds.
+        if (row.checked_out) return null;
 
-      // Already done: the first press is the one that happened. Answered
-      // before anything about the balance is looked at, so a retry of a
-      // check-out that succeeded always succeeds.
-      if (checkIn.checkOut) return true;
+        const locked = await this.bills.lockAndView(tx, stay);
+        const current = locked.view;
 
-      const current = await this.bills.lockAndView(tx, stay);
+        if (current.status !== 'FINAL' && current.problems.length > 0) {
+          throw new ConflictException(current.problems[0]);
+        }
 
-      if (current.status !== 'FINAL' && current.problems.length > 0) {
-        throw new ConflictException(current.problems[0]);
-      }
+        const due = current.totals.due;
+        if (due === null) {
+          throw new ConflictException(
+            'The bill has no room charge yet. Enter it on the bill before checking out.',
+          );
+        }
 
-      const due = current.totals.due;
-      if (due === null) {
-        throw new ConflictException(
-          'The bill has no room charge yet. Enter it on the bill before checking out.',
-        );
-      }
+        if (
+          input.expectedDue !== undefined &&
+          input.expectedDue !== null &&
+          input.expectedDue !== due
+        ) {
+          throw new ConflictException(
+            `The bill changed while it was open: the balance is now ${formatMoney(Math.max(due, 0))}. ` +
+              'Check it and check out again.',
+          );
+        }
 
-      if (input.expectedDue !== undefined && input.expectedDue !== null && input.expectedDue !== due) {
-        throw new ConflictException(
-          `The bill changed while it was open: the balance is now ${formatMoney(Math.max(due, 0))}. ` +
-            'Check it and check out again.',
-        );
-      }
+        if (due < 0) {
+          throw new ConflictException(
+            `The villa has received ${formatMoney(-due)} more than this bill. ` +
+              'The Owner needs to reopen the bill and correct it before the guest checks out.',
+          );
+        }
 
-      if (due < 0) {
-        throw new ConflictException(
-          `The villa has received ${formatMoney(-due)} more than this bill. ` +
-            'The Owner needs to reopen the bill and correct it before the guest checks out.',
-        );
-      }
+        if (due > 0 && !input.balanceNote) {
+          throw fieldError(
+            'balanceNote',
+            `The guest still owes ${formatMoney(due)}. Record the payment, or say how it will be settled.`,
+          );
+        }
 
-      if (due > 0 && !input.balanceNote) {
-        throw fieldError(
-          'balanceNote',
-          `The guest still owes ${formatMoney(due)}. Record the payment, or say how it will be settled.`,
-        );
-      }
+        const { invoiceNumber } = await this.bills.finalizeWithin(tx, actor, stay, locked);
 
-      const { bill } = await this.bills.finalizeWithin(tx, actor, stay);
-
-      await tx.guestCheckOut.create({
-        data: {
-          bookingId: stay.id,
-          checkedOutByUserId: actor.id,
-          balanceDue: due,
-          // A note is kept only for money left owing; with nothing owed it
-          // would describe a settlement that did not happen.
-          balanceNote: due > 0 ? input.balanceNote : null,
-        },
-      });
-
-      const departure = toIsoDate(row.departure_date);
-
-      await this.audit.record(
-        {
-          action: 'booking.checked_out',
-          actorUserId: actor.id,
-          businessId: stay.businessId,
-          metadata: {
+        const record = await tx.guestCheckOut.create({
+          data: {
             bookingId: stay.id,
-            roomId: stay.roomId,
-            invoiceNumber: bill.invoiceNumber,
+            checkedOutByUserId: actor.id,
             balanceDue: due,
-            early: departure > today,
+            // A note is kept only for money left owing; with nothing owed it
+            // would describe a settlement that did not happen.
+            balanceNote: due > 0 ? input.balanceNote : null,
           },
-        },
-        tx,
-      );
+          select: RECORD_SELECT,
+        });
 
-      return false;
-    });
+        await this.audit.record(
+          {
+            action: 'booking.checked_out',
+            actorUserId: actor.id,
+            businessId: stay.businessId,
+            metadata: {
+              bookingId: stay.id,
+              roomId: stay.roomId,
+              invoiceNumber,
+              balanceDue: due,
+              early: toIsoDate(row.departure_date) > today,
+            },
+          },
+          tx,
+        );
 
-    const record = await this.readRecord(stay.id);
+        return record;
+      },
+      // Each statement in here is a round trip to the database, and the
+      // database may be a continent away from the API. The default five
+      // seconds was measured to be too close: a slow moment rolled a real
+      // check-out back. The work is bounded - a fixed handful of statements,
+      // nothing that waits on the network - so a longer ceiling only matters
+      // when the database itself is slow, and then it is the right call.
+      { maxWait: 10_000, timeout: 20_000 },
+    );
+
+    // Read back side by side: three independent reads, one round trip's wait.
+    const [record, bill, booking] = await Promise.all([
+      written ?? this.readRecord(stay.id),
+      this.bills.viewOf(stay.id),
+      this.bookings.readBooking(stay.id),
+    ]);
+
     // Written by this call or by the one before it; either way it is there.
-    if (!record) throw new ConflictException('The check-out could not be read back. Please try again.');
+    if (!record) {
+      throw new ConflictException('The check-out could not be read back. Please try again.');
+    }
 
-    const { bill } = await this.bills.read(businessId, stay.id);
-
-    return {
-      booking: await this.bookings.readBooking(stay.id),
-      checkOut: record,
-      bill,
-      alreadyCheckedOut,
-    };
+    return { booking, checkOut: record, bill, alreadyCheckedOut: written === null };
   }
 
   /**

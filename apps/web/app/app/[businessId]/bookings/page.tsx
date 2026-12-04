@@ -2,6 +2,7 @@
 
 import { useSearchParams } from 'next/navigation';
 import { CheckInSheet } from '../check-in-sheet';
+import { CheckOutSheet } from '../check-out-sheet';
 import { WhatsAppSheet } from '../whatsapp-sheet';
 import { BillSheet } from '../bill-sheet';
 import { WhatsAppIcon } from '../../../components/sheet';
@@ -160,7 +161,10 @@ function BookingsScreen() {
   /** The guest whose WhatsApp sheet is open, if any. */
   const [messaging, setMessaging] = useState<{ booking: Booking; kind?: MessageKind } | null>(null);
   const closeMessaging = useCallback(() => setMessaging(null), []);
-  const openMessaging = useCallback((booking: Booking) => setMessaging({ booking }), []);
+  const openMessaging = useCallback(
+    (booking: Booking, kind?: MessageKind) => setMessaging({ booking, kind }),
+    [],
+  );
 
   /** The guest whose bill is open, if any. */
   const [billing, setBilling] = useState<Booking | null>(null);
@@ -979,12 +983,16 @@ function BookingList({
   mayCancel: boolean;
   onCancelled: (message: string) => Promise<void>;
   onCheckedIn: (booking: Booking) => void;
-  onMessage: (booking: Booking) => void;
+  onMessage: (booking: Booking, kind?: MessageKind) => void;
   onBill: (booking: Booking) => void;
 }) {
   /** The stay whose check-in sheet is open, if any. */
   const [checkingIn, setCheckingIn] = useState<Booking | null>(null);
   const closeCheckIn = useCallback(() => setCheckingIn(null), []);
+
+  /** The stay whose check-out sheet is open, if any. */
+  const [checkingOut, setCheckingOut] = useState<Booking | null>(null);
+  const closeCheckOut = useCallback(() => setCheckingOut(null), []);
 
   /** The stay whose cancellation is being confirmed, if any. */
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -1049,6 +1057,7 @@ function BookingList({
           <ul className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
             {group.stays.map((booking) => {
               const checkedIn = booking.checkedInAt !== null;
+              const checkedOut = booking.checkedOutAt !== null;
               // A first check-in is open from the arrival day until the
               // departure morning, on the villa's calendar.
               const mayCheckIn =
@@ -1062,6 +1071,10 @@ function BookingList({
                 { label: 'Bill', onSelect: () => onBill(booking) },
                 ...(checkedIn
                   ? [
+                      {
+                        label: checkedOut ? 'Check-out details' : 'Check out guest',
+                        onSelect: () => setCheckingOut(booking),
+                      },
                       {
                         label: 'Guest details',
                         onSelect: () => setCheckingIn(booking),
@@ -1124,7 +1137,18 @@ function BookingList({
                       <SourceBadge booking={booking} />
                     </div>
 
-                    {checkedIn && (
+                    {checkedOut && (
+                      <button
+                        type="button"
+                        onClick={() => setCheckingOut(booking)}
+                        className="hidden shrink-0 items-center gap-1.5 rounded-full bg-ink/8 px-2.5 py-1 text-xs font-semibold text-ink-soft transition-colors hover:bg-ink/12 focus-ring md:inline-flex"
+                      >
+                        Checked out
+                        <span className="sr-only">, open {booking.guestName}&rsquo;s check-out</span>
+                      </button>
+                    )}
+
+                    {checkedIn && !checkedOut && (
                       <button
                         type="button"
                         onClick={() => setCheckingIn(booking)}
@@ -1236,6 +1260,23 @@ function BookingList({
           booking={checkingIn}
           onClose={closeCheckIn}
           onSaved={onCheckedIn}
+        />
+      )}
+
+      {checkingOut && (
+        <CheckOutSheet
+          businessId={businessId}
+          booking={checkingOut}
+          onClose={closeCheckOut}
+          onChanged={onCheckedIn}
+          onOpenBill={(next) => {
+            setCheckingOut(null);
+            onBill(next);
+          }}
+          onSendWhatsApp={(next, kind) => {
+            setCheckingOut(null);
+            onMessage(next, kind);
+          }}
         />
       )}
     </div>

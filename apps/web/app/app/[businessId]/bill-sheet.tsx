@@ -838,7 +838,7 @@ function Extras({
 
 const METHODS: PaymentMethod[] = ['CASH', 'CARD', 'BANK_TRANSFER', 'OTHER'];
 
-function Payments({
+export function Payments({
   businessId,
   booking,
   bill,
@@ -1014,7 +1014,7 @@ function Payments({
  * Totals
  * ------------------------------------------------------------------ */
 
-function Totals({ bill, source }: { bill: Bill; source: Booking['source'] }) {
+export function Totals({ bill, source }: { bill: Bill; source: Booking['source'] }) {
   const { totals } = bill;
   const byChannel = bill.room.collectedBy === 'CHANNEL';
   const row = (label: string, value: number | null, strong = false) => (

@@ -228,7 +228,8 @@ export function renderMessage(body: string, values: Record<string, string>): str
  * has to press the button.
  */
 export function suggestKind(booking: Booking, today: string): MessageKind {
-  if (booking.departure <= today) return 'THANK_YOU';
+  // A guest who has checked out - early, or on the day - is thanked.
+  if (booking.checkedOutAt !== null || booking.departure <= today) return 'THANK_YOU';
   if (booking.arrival <= today) return 'WELCOME';
   if (booking.arrival === nextDay(today)) return 'PRE_ARRIVAL';
   return booking.messagesSent.includes('BOOKING_CONFIRMATION')

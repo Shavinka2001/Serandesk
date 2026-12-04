@@ -5,8 +5,8 @@ customer is **YARA RETREAT** in Hiriketiya, Sri Lanka — a customer name, not a
 hardcoded tenant. A second business can be onboarded from the sign-up screen.
 
 This milestone covers **accounts, businesses, teams, rooms, manual bookings,
-booking cancellation, iCal channel sync, guest check-in, WhatsApp guest
-messages and guest bills**. POS and subscriptions come later.
+booking cancellation, iCal channel sync, guest check-in and check-out,
+WhatsApp guest messages and guest bills**. POS and subscriptions come later.
 
 ## What is in here
 
@@ -287,6 +287,27 @@ Rules that the API enforces, not the interface:
     check-in or correction happened.
   - What is typed is kept in the tab's `sessionStorage` until it is saved or
     discarded, never in `localStorage`.
+- **Guest check-out.** A **Check out** button on each checked-in departure on
+  the front desk, and **Check out guest** on an in-house stay in Bookings
+  (for an early departure). One sheet shows the bill, takes the last payment,
+  and one press finalises the bill and records the departure together, in one
+  transaction.
+  - Only a checked-in guest is checked out. The database holds it too: the
+    check-out's key is a foreign key to the check-in.
+  - A guest leaving owing money needs a note saying how it will be settled
+    ("Bank transfer by Monday"); payments can still be recorded on the final
+    bill afterwards. A bill that is overpaid, or still missing its room
+    charge, is refused with the reason and a way to the bill.
+  - The balance on screen is sent with the press. If the bill changed since
+    (an extra at the bar, a payment at the other desk), it is refused with
+    the new figure instead of settling an amount nobody saw.
+  - Pressing twice, a retry after a lost connection, or two desks at once is
+    one check-out and one invoice number.
+  - An early departure is allowed and keeps the booking's dates (the nights
+    stay held). A check-out pressed by mistake is undone from the same sheet;
+    the bill stays final with its number.
+  - Afterwards the sheet offers the thank-you message and the bill on
+    WhatsApp.
 - **WhatsApp guest messages (click-to-chat).** SeranDesk sends nothing
   itself: a WhatsApp button on the front desk and on each booking opens a
   sheet with the message written out, and "Open WhatsApp" opens the villa's
@@ -397,6 +418,9 @@ Rules that the API enforces, not the interface:
 | `POST /api/businesses/:businessId/bookings/:bookingId/cancel` | Member of that business: Owner or Reception |
 | `GET /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. The stay and its check-in record (`null` until then). |
 | `PUT /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. Checks in, or corrects the record. |
+| `GET /api/businesses/:businessId/bookings/:bookingId/check-out` | Owner or Reception. The stay, its bill, and its check-out (`null` until then). |
+| `POST /api/businesses/:businessId/bookings/:bookingId/check-out` | Owner or Reception. `{ balanceNote?, expectedDue? }`. Finalises the bill and checks out. Safe to repeat. |
+| `DELETE /api/businesses/:businessId/bookings/:bookingId/check-out` | Owner or Reception. Undoes a check-out; the bill stays final. Safe to repeat. |
 | `GET /api/businesses/:businessId/message-templates` | Member. The four messages, with the villa's wording or the standard one. |
 | `PUT` · `DELETE /api/businesses/:businessId/message-templates/:kind` | Owner. Rewords a message, or resets it to the standard wording. |
 | `GET` · `POST /api/businesses/:businessId/bookings/:bookingId/messages` | Owner or Reception. Messages opened for a stay; note one. |
@@ -471,7 +495,13 @@ form, and access. The iCal parser and writer are unit tested in
 first check-in and its tidying, a correction keeping the time, three saves
 at once making one check-in, every fault reported together, the arrival-day
 window, a cancelled booking, cancellation refused after check-in, Reception's
-access and another business's guest. Guest messages (`messages.e2e-spec.ts`)
+access and another business's guest. Check-out (`check-out.e2e-spec.ts`)
+covers settling in full, Reception, a channel-collected room, an early
+departure, a balance refused without a note and kept with one, payments
+after check-out, an overpaid bill, a bill with no room charge, a balance that
+changed while the sheet was open, a never checked-in and a cancelled stay, a
+repeat and two desks at once making one check-out and one invoice, undo and
+check-out again, and another business's guest. Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
 on its form, the message notes, a cancelled stay, Reception and another
@@ -534,7 +564,8 @@ Rooms themselves stop at creation and listing in this milestone: there is no
 rename, no removal and no per-room detail screen yet.
 
 Bookings stop at manual creation, cancellation, availability, the upcoming
-list, the front desk day and check-in. There is no amendment, no check-out,
+list, the front desk day, check-in and check-out. There is no amendment
+(an early check-out keeps the booked nights held),
 no rate plans, no guest profile carried between stays, no document scan
 or photo, and no
 calendar view. Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
