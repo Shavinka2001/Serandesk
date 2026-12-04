@@ -7,7 +7,7 @@ Everything here runs on free plans. No card is needed anywhere.
 | Database | Neon, `production` branch (Singapore) | 100 compute-hours and 0.5 GB storage per month. The database sleeps after 5 minutes idle |
 | API (NestJS) | Render, Singapore | 750 hours a month, enough for one service all month. 512 MB RAM |
 | Staff screens (Next.js) | Vercel Hobby | Personal and non-commercial use only. See [Limits](#limits) |
-| Email | Gmail SMTP with an App Password | About 500 emails a day |
+| Email | Brevo (HTTPS API), sending from your Gmail address | 300 emails a day |
 | Keep-awake ping | cron-job.org | Free |
 
 ```text
@@ -23,16 +23,20 @@ Do the steps in this order. Each one needs a URL from the step before it.
 
 ---
 
-## 1. Gmail App Password (5 minutes)
+## 1. Brevo for email (5 minutes)
 
-1. Use the Gmail account the emails should come from. Turn on **2-Step
-   Verification** at <https://myaccount.google.com/security>.
-2. Open <https://myaccount.google.com/apppasswords>. Create one named
-   `SeranDesk` and copy the 16 letters.
-3. Keep these three values for step 4:
-   - `SMTP_USER`: your Gmail address
-   - `SMTP_PASS`: the 16-letter app password. Spaces are fine.
-   - `MAIL_FROM`: `SeranDesk <your.address@gmail.com>`
+Render's free plan blocks the SMTP ports, so Gmail SMTP cannot connect from
+there. Brevo sends over HTTPS instead.
+
+1. Sign up at <https://www.brevo.com> (free plan, no card).
+2. **Senders, Domains & Dedicated IPs > Senders > Add a sender**. Use the
+   Gmail address the emails should come from, and click the link Brevo
+   emails to it.
+3. **SMTP & API > API Keys > Generate a new API key**. Name it `SeranDesk`
+   and copy it. It starts with `xkeysib-`.
+4. Keep these two values for step 4:
+   - `BREVO_API_KEY`: the key
+   - `MAIL_FROM`: `SeranDesk <your.address@gmail.com>`, the sender you verified
 
 ## 2. Set up the production database (once, from your machine)
 
@@ -82,7 +86,7 @@ git push origin main
    | `DATABASE_URL_UNPOOLED` | the direct string from step 2 |
    | `APP_URL` | `https://serandesk.vercel.app`. Use your guess for now and correct it in step 5 if Vercel gives a different name |
    | `API_PUBLIC_URL` | `https://serandesk-api.onrender.com`. Use the name Render shows if it is different |
-   | `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | from step 1 |
+   | `BREVO_API_KEY`, `MAIL_FROM` | from step 1 |
 
 4. Apply. The first build takes a few minutes.
 5. Check that <https://serandesk-api.onrender.com/api/health> answers with
@@ -159,8 +163,9 @@ relies on it.
   allows commercial use on its free plan (Netlify or Cloudflare).
 - **If the ping stops, the API sleeps.** The next visit then waits about a
   minute. cron-job.org emails you when a job keeps failing.
-- **Gmail sends about 500 emails a day** and shows your Gmail address as the
-  sender. A custom domain with Brevo or Resend looks more professional later.
+- **Brevo sends 300 emails a day** on the free plan, from your Gmail address.
+  Without a domain of your own, some first emails land in Spam. A custom
+  domain verified in Brevo fixes that later.
 - **Neon Free:** 0.5 GB storage, 100 compute-hours a month, and a 6-hour
   restore window. Check usage in the Neon console now and then. Once the
   hours run out the database stops until the next month, so watch that

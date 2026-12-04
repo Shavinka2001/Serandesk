@@ -83,7 +83,8 @@ locally instead, and you read them in one of two places:
 
 The API log also prints each link as it is created. This is a development aid
 and is **not** evidence that email delivery works. Real delivery is
-`MAIL_TRANSPORT=smtp` with the `SMTP_*` and `MAIL_FROM` settings: see
+`MAIL_TRANSPORT=brevo` with `BREVO_API_KEY` and `MAIL_FROM` (or `smtp` with the
+`SMTP_*` settings, where the host allows SMTP): see
 [DEPLOY.md](DEPLOY.md).
 
 ## Trying the three journeys

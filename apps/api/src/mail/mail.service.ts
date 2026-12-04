@@ -17,8 +17,10 @@ export type MailMessage = {
 /**
  * Outbound email, chosen by `MAIL_TRANSPORT`:
  *
+ *   brevo    DELIVERS to the real mailbox through Brevo's HTTPS API. What
+ *            production uses (Render's free plan blocks SMTP ports).
  *   smtp     DELIVERS to the real mailbox, through the SMTP server configured
- *            in MailModule. What production uses.
+ *            in MailModule.
  *   preview  writes each message to apps/api/.mail-preview/ and logs its link.
  *            Readable through the dev-only endpoint GET /api/dev/mail.
  *            Nothing is delivered. The default, for local development.
@@ -44,12 +46,17 @@ export class MailService {
     this.transport = this.config.get<string>('MAIL_TRANSPORT') ?? 'preview';
     this.previewDir = resolve(process.cwd(), '.mail-preview');
 
-    if (this.config.get<string>('NODE_ENV') === 'production' && this.transport !== 'smtp') {
+    if (this.config.get<string>('NODE_ENV') === 'production' && !this.delivers) {
       this.logger.warn(
         `MAIL_TRANSPORT is "${this.transport}" in production: no email will reach anyone, ` +
-          'so nobody can confirm an address or accept an invitation. Set MAIL_TRANSPORT=smtp.',
+          'so nobody can confirm an address or accept an invitation. Set MAIL_TRANSPORT=brevo.',
       );
     }
+  }
+
+  /** True when mail goes to a real mailbox. */
+  private get delivers(): boolean {
+    return this.transport === 'smtp' || this.transport === 'brevo';
   }
 
   /** True when mail is captured locally rather than delivered. */
@@ -67,7 +74,7 @@ export class MailService {
 
     if (this.transport === 'memory') return;
 
-    if (this.transport === 'smtp') {
+    if (this.delivers) {
       // Kept in memory only, never on disk. A failure is thrown to the
       // caller: an invitation that did not go must not be reported as sent.
       try {
@@ -75,7 +82,7 @@ export class MailService {
         this.logger.log(`Mail sent: "${stored.subject}"`);
       } catch (error) {
         this.logger.error(
-          `Mail to the SMTP server failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+          `Mail delivery (${this.transport}) failed: ${error instanceof Error ? error.message : 'unknown error'}`,
         );
         throw error;
       }

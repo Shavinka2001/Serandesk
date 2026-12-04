@@ -43,18 +43,13 @@ services:
       # The iCal addresses given to Airbnb and Booking.com are built from it.
       - key: API_PUBLIC_URL
         sync: false
-      # Real email, through Gmail with an App Password.
+      # Real email, through Brevo's HTTPS API. Not Gmail SMTP: Render's free
+      # plan blocks outbound traffic to the SMTP ports (25, 465, 587).
       - key: MAIL_TRANSPORT
-        value: smtp
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_PORT
-        value: "465"
-      - key: SMTP_USER
+        value: brevo
+      - key: BREVO_API_KEY
         sync: false
-      - key: SMTP_PASS
-        sync: false
-      # e.g. SeranDesk <you@gmail.com> - Gmail sends as the signed-in address.
+      # e.g. SeranDesk <you@gmail.com> - must be a sender verified in Brevo.
       - key: MAIL_FROM
         sync: false
       # Every 30 minutes rather than 15 on the free database: each round

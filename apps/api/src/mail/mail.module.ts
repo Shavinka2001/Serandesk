@@ -5,10 +5,15 @@ import {
   MailModule as NestMailModule,
   SmtpTransport,
 } from '@nestjs/mail';
+import { BrevoTransport } from './brevo.transport.js';
 import { MailService } from './mail.service.js';
 
 /**
  * Outbound email.
+ *
+ * `MAIL_TRANSPORT=brevo` delivers through Brevo's HTTPS API with
+ * `BREVO_API_KEY` and `MAIL_FROM`. Production uses it: Render's free plan
+ * blocks the SMTP ports, and HTTPS is always open.
  *
  * `MAIL_TRANSPORT=smtp` delivers through an SMTP server - Gmail with an App
  * Password, Brevo, or any other - configured by `SMTP_HOST`, `SMTP_PORT`,
@@ -26,15 +31,28 @@ import { MailService } from './mail.service.js';
       isGlobal: false,
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
-        if (config.get<string>('MAIL_TRANSPORT') !== 'smtp') {
+        const kind = config.get<string>('MAIL_TRANSPORT');
+        if (kind !== 'smtp' && kind !== 'brevo') {
           return { transport: new InMemoryMailTransport() };
         }
 
         const required = (name: string): string => {
           const value = config.get<string>(name)?.trim();
-          if (!value) throw new Error(`MAIL_TRANSPORT=smtp needs ${name}.`);
+          if (!value) throw new Error(`MAIL_TRANSPORT=${kind} needs ${name}.`);
           return value;
         };
+
+        // A person is waiting on the screen for most of these: two quick
+        // attempts, not a minute of backoff.
+        const retry = { attempts: 2 };
+
+        if (kind === 'brevo') {
+          return {
+            transport: new BrevoTransport({ apiKey: required('BREVO_API_KEY') }),
+            from: required('MAIL_FROM'),
+            retry,
+          };
+        }
 
         const port = Number(config.get<string>('SMTP_PORT') ?? '465');
 
@@ -48,9 +66,7 @@ import { MailService } from './mail.service.js';
             auth: { user: required('SMTP_USER'), pass: required('SMTP_PASS') },
           }),
           from: required('MAIL_FROM'),
-          // A person is waiting on the screen for most of these: two quick
-          // attempts, not a minute of backoff.
-          retry: { attempts: 2 },
+          retry,
         };
       },
     }),
