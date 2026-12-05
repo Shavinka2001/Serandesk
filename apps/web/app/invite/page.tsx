@@ -53,6 +53,7 @@ const REASONS: Record<string, { title: string; explain: string; next: string }> 
 const ROLE_LABEL: Record<MembershipRole, string> = {
   OWNER: 'Owner',
   RECEPTION: 'Reception',
+  HOUSEKEEPING: 'Housekeeping',
 };
 
 function Invite() {

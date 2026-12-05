@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Wordmark } from './brand';
-import { RoleBadge } from './ui';
+import { RoleBadge, Spinner } from './ui';
 import { InstallApp, OfflineBar } from './pwa';
 import {
   api,
@@ -115,7 +115,16 @@ export function businessTypeLabel(type: BusinessType): string {
 }
 
 export function roleLabel(role: MembershipRole): string {
-  return role === 'OWNER' ? 'Owner' : 'Reception';
+  return { OWNER: 'Owner', RECEPTION: 'Reception', HOUSEKEEPING: 'Housekeeping' }[role];
+}
+
+/**
+ * Whether a role works the desk: bookings, guests, bills. Housekeeping does
+ * not, and the API refuses it all of that (`viewBookings`); its workspace is
+ * the housekeeping board.
+ */
+export function worksTheDesk(role: MembershipRole): boolean {
+  return role === 'OWNER' || role === 'RECEPTION';
 }
 
 /** Ends the session, from the chrome or from an access-denied screen. */
@@ -157,6 +166,7 @@ type NavItem = {
     | 'bookings'
     | 'rooms'
     | 'prices'
+    | 'housekeeping'
     | 'messages'
     | 'menu'
     | 'team'
@@ -193,9 +203,18 @@ function navigationFor(
   business: WorkspaceBusiness,
   role: MembershipRole,
 ): NavItem[] {
+  const base = `/app/${businessId}`;
+
+  // Housekeeping has one screen, and the menu holds only that.
+  if (!worksTheDesk(role)) {
+    return hasRooms(business.type)
+      ? [{ href: `${base}/housekeeping`, label: 'Housekeeping', icon: 'housekeeping', group: 'desk' }]
+      : [];
+  }
+
   const items: NavItem[] = [
     {
-      href: `/app/${businessId}`,
+      href: base,
       label: hasRooms(business.type) ? 'Front desk' : 'Overview',
       icon: 'overview',
       group: 'desk',
@@ -203,9 +222,9 @@ function navigationFor(
   ];
 
   if (hasRooms(business.type)) {
-    const base = `/app/${businessId}`;
     items.push({ href: `${base}/calendar`, label: 'Calendar', icon: 'calendar', group: 'desk' });
     items.push({ href: `${base}/bookings`, label: 'Bookings', icon: 'bookings', group: 'desk' });
+    items.push({ href: `${base}/housekeeping`, label: 'Housekeeping', icon: 'housekeeping', group: 'desk' });
     items.push({ href: `${base}/messages`, label: 'Messages', icon: 'messages', group: 'desk' });
     items.push({ href: `${base}/rooms`, label: 'Rooms', icon: 'rooms', group: 'property' });
     items.push({ href: `${base}/prices`, label: 'Room prices', icon: 'prices', group: 'property' });
@@ -272,6 +291,14 @@ function NavIcon({ icon }: { icon: NavItem['icon'] | 'platform' }) {
         <>
           <path d="M10.6 2.9h5.5a1 1 0 0 1 1 1v5.5l-7.6 7.6a1.4 1.4 0 0 1-2 0l-4.5-4.5a1.4 1.4 0 0 1 0-2z" />
           <path d="M13.6 6.4h.01" />
+        </>
+      )}
+      {icon === 'housekeeping' && (
+        <>
+          <path d="M11.4 3.2 9 9.4" />
+          <path d="M6.2 9.4h5.6l1.6 7.4H4.6z" />
+          <path d="M7.6 12.6l-.5 4.2M10.4 12.6l.3 4.2" />
+          <path d="M15.2 4.6l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" />
         </>
       )}
       {icon === 'messages' && (
@@ -710,7 +737,7 @@ function PropertyName({
 }
 
 /** Screens that use the whole canvas beside the sidebar instead of a column. */
-const FULL_WIDTH_PATHS = ['', '/calendar', '/rooms', '/team', '/bookings', '/messages', '/menu', '/settings'];
+const FULL_WIDTH_PATHS = ['', '/calendar', '/rooms', '/team', '/bookings', '/messages', '/menu', '/settings', '/housekeeping'];
 
 /**
  * The villa's own mark beside its name: its logo when it has one, otherwise
@@ -761,8 +788,17 @@ export function WorkspaceChrome({
   children: ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { business, businessId, role, me } = workspace;
   const items = navigationFor(businessId, business, role);
+
+  // Housekeeping has one screen. Any other address in the workspace - typed,
+  // or left in the history - takes them there rather than to a refusal.
+  const housekeepingHome = `/app/${businessId}/housekeeping`;
+  const offLimits = !worksTheDesk(role) && hasRooms(business.type) && pathname !== housekeepingHome;
+  useEffect(() => {
+    if (offLimits) router.replace(housekeepingHome);
+  }, [offLimits, housekeepingHome, router]);
 
   // Most screens are prose-shaped and read better in a measured column. A
   // screen whose job is a wide table is not: capping it strands the table's
@@ -903,7 +939,7 @@ export function WorkspaceChrome({
                   : 'mx-auto flex w-full max-w-3xl flex-col gap-6 lg:mx-0 lg:max-w-4xl'
               }
             >
-              {children}
+              {offLimits ? <Spinner label="Opening housekeeping…" /> : children}
             </div>
           </main>
         </WorkspaceContext.Provider>

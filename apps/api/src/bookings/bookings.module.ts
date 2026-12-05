@@ -7,6 +7,8 @@ import { CheckInController } from './check-in.controller.js';
 import { CheckInService } from './check-in.service.js';
 import { CheckOutController } from './check-out.controller.js';
 import { CheckOutService } from './check-out.service.js';
+import { HousekeepingController } from './housekeeping.controller.js';
+import { HousekeepingService } from './housekeeping.service.js';
 import {
   GuestMessagesController,
   MessageTemplatesController,
@@ -24,6 +26,7 @@ import { RoomBlocksService } from './room-blocks.service.js';
     MessageTemplatesController,
     GuestMessagesController,
     RoomBlocksController,
+    HousekeepingController,
   ],
   providers: [
     BookingsService,
@@ -31,6 +34,7 @@ import { RoomBlocksService } from './room-blocks.service.js';
     CheckOutService,
     MessagesService,
     RoomBlocksService,
+    HousekeepingService,
   ],
 })
 export class BookingsModule {}

@@ -37,16 +37,38 @@ export class BusinessPolicy {
   }
 
   /**
-   * Any active member may read this business's bookings.
+   * Owner and Reception may read this business's bookings, and what hangs
+   * off them: bills, messages, prices.
    *
-   * Separate from `view` although it resolves to the same answer today: the
-   * reason Reception may read the bookings is that taking them is its job,
-   * not that it can open the workspace. A role that may enter the workspace
-   * without seeing the guest list is refused by changing this, and nothing
-   * else.
+   * Separate from `view`: Housekeeping may enter the workspace and see the
+   * rooms, but not the guest list - who is staying, their phone numbers,
+   * what they owe. That is the line this ability draws.
    */
   async viewBookings(user: AuthUser | null, businessId: string): Promise<boolean> {
-    return (await this.activeMembership(user, businessId)) !== null;
+    const membership = await this.activeMembership(user, businessId);
+    if (!membership) return false;
+
+    return (
+      membership.role === MembershipRole.OWNER ||
+      membership.role === MembershipRole.RECEPTION
+    );
+  }
+
+  /**
+   * Every role may read the housekeeping board and move a room along it:
+   * Housekeeping cleans, and the desk marks a room it has just seen.
+   * The board names no guests, so reading it tells Housekeeping nothing
+   * `viewBookings` keeps from them.
+   */
+  async tidyRooms(user: AuthUser | null, businessId: string): Promise<boolean> {
+    const membership = await this.activeMembership(user, businessId);
+    if (!membership) return false;
+
+    return (
+      membership.role === MembershipRole.OWNER ||
+      membership.role === MembershipRole.RECEPTION ||
+      membership.role === MembershipRole.HOUSEKEEPING
+    );
   }
 
   /**

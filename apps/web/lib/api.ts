@@ -12,7 +12,10 @@ export type ApiResult<T> =
   | { ok: true; status: number; data: T }
   | { ok: false; status: number; error: string; code?: string; detail?: Record<string, unknown> };
 
-export type MembershipRole = 'OWNER' | 'RECEPTION';
+export type MembershipRole = 'OWNER' | 'RECEPTION' | 'HOUSEKEEPING';
+
+/** The roles an Owner may invite. */
+export type InvitableRole = Exclude<MembershipRole, 'OWNER'>;
 export type BusinessType = 'VILLA' | 'RESTAURANT';
 export type BusinessStatus = 'ACTIVE' | 'SUSPENDED';
 
@@ -387,6 +390,36 @@ export type PendingInvitation = {
   expiresAt: string;
   createdAt: string;
   expired: boolean;
+};
+
+export type HousekeepingStatus = 'DIRTY' | 'CLEANING' | 'CLEAN';
+
+export type HousekeepingRoom = {
+  id: string;
+  name: string;
+  status: HousekeepingStatus;
+  /** When the status last changed; null for a room nobody has touched. */
+  changedAt: string | null;
+  changedBy: string | null;
+  note: string | null;
+  /** A stay leaving today: whether the guest has gone yet, and when. */
+  leaving: { checkedOut: boolean; at: string | null } | null;
+  /** A stay arriving today: whether the guest is in yet. */
+  arriving: { checkedIn: boolean } | null;
+  /** Somebody is checked in and has not checked out. */
+  occupied: boolean;
+  /** A checked-in guest stays tonight and is not leaving today. */
+  staying: boolean;
+  /** Off sale today; `end` is the first night free again. */
+  blocked: { reason: RoomBlockReason; end: string } | null;
+  /** The next day a guest arrives, after today. */
+  nextArrival: string | null;
+};
+
+export type HousekeepingBoard = {
+  today: string;
+  timezone: string;
+  rooms: HousekeepingRoom[];
 };
 
 async function call<T>(
@@ -814,6 +847,24 @@ export const api = {
   clearHouseRate: (businessId: string) =>
     call<{ rate: RateView }>(`/businesses/${businessId}/exchange-rate/house`, { method: 'DELETE' }),
 
+  /** Every room, whether it is ready, and what today means for it. No guest names. */
+  housekeeping: (businessId: string) =>
+    call<{ board: HousekeepingBoard }>(`/businesses/${businessId}/housekeeping`),
+
+  /**
+   * Moves a room along or changes its note. With `from`, a 409 when the room
+   * is no longer in that state, naming who changed it.
+   */
+  tidyRoom: (
+    businessId: string,
+    roomId: string,
+    body: { status?: HousekeepingStatus; from?: HousekeepingStatus; note?: string | null },
+  ) =>
+    call<{ board: HousekeepingBoard; changed: boolean }>(
+      `/businesses/${businessId}/housekeeping/rooms/${roomId}`,
+      { method: 'PATCH', body },
+    ),
+
   /** Each room's usual nightly price, the currency, and the seasons. */
   roomPrices: (businessId: string) =>
     call<{ prices: RoomPrices }>(`/businesses/${businessId}/room-prices`),
@@ -1004,10 +1055,10 @@ export const api = {
       `/businesses/${businessId}/team`,
     ),
 
-  invite: (businessId: string, email: string) =>
+  invite: (businessId: string, email: string, role: InvitableRole = 'RECEPTION') =>
     call<{ invitation: { invitationId: string; email: string; expiresAt: string } }>(
       `/businesses/${businessId}/team/invitations`,
-      { method: 'POST', body: { email, role: 'RECEPTION' } },
+      { method: 'POST', body: { email, role } },
     ),
 
   resendInvite: (businessId: string, invitationId: string) =>

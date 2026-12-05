@@ -25,7 +25,17 @@ export class PrismaService
 
     // Passed in explicitly rather than read from the ambient environment, so the
     // configured value is always the one used.
-    super({ datasources: { db: { url } } });
+    //
+    // Every interactive transaction gets a longer ceiling than Prisma's five
+    // seconds. Each statement is a round trip to a database that may be a
+    // continent away, and on a slow moment five seconds was measured to roll
+    // back ordinary work - a new business, a sign-in, a payment - as a 500.
+    // The transactions are a fixed handful of statements that wait on nothing
+    // but the database, so a longer ceiling only matters when it is slow.
+    super({
+      datasources: { db: { url } },
+      transactionOptions: { maxWait: 10_000, timeout: 20_000 },
+    });
   }
 
   async onModuleInit(): Promise<void> {

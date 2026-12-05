@@ -95,7 +95,8 @@ and is **not** evidence that email delivery works. Real delivery is
 2. Open the local inbox, follow the confirmation link.
    Business creation is refused until the address is confirmed.
 3. Give the business a name and pick **Villa** or **Restaurant**.
-4. From the workspace, choose **Manage team** and invite a receptionist.
+4. From the workspace, choose **Manage team** and invite a receptionist, or
+   someone from housekeeping.
 
 ### Reception
 
@@ -103,6 +104,7 @@ and is **not** evidence that email delivery works. Real delivery is
 2. Create an account **with the invited address**, confirm it, and accept.
    You land straight in the inviting business — never on business creation.
 3. Reception sees the business name and its role, and nothing about the team.
+   Housekeeping lands on the housekeeping board, and sees nothing else.
 
 An account signed in with a different address sees the invited address named,
 and a button to switch accounts.
@@ -161,6 +163,7 @@ API on every protected request:
 | Platform Super Admin | platform | List businesses, suspend and activate them |
 | Owner | business | Everything Reception may, plus manage the team, add rooms and set up channel calendars |
 | Reception | business | Enter the workspace, see the business name and role, read the rooms, and take, read and cancel bookings |
+| Housekeeping | business | Enter a villa's workspace, read the rooms, and read and move rooms along the housekeeping board. Nothing about guests: no bookings, bills, messages or prices |
 
 Rules that the API enforces, not the interface:
 
@@ -354,7 +357,7 @@ Rules that the API enforces, not the interface:
 - **Room prices.** **Room prices** in the sidebar holds what a night costs in
   each room, in rupees or dollars for the whole villa, and seasons (high
   season, holidays) that price some nights differently. The Owner sets them;
-  everyone else reads them.
+  Reception reads them.
   - A season has a name, a first and a last night, and a price for any of
     the rooms; a room left out keeps its usual price. **Fill in** sets every
     room from its usual price plus or minus a percentage. Seasons never
@@ -370,6 +373,29 @@ Rules that the API enforces, not the interface:
   - On the bill, a charge from the prices shows how it was worked out, and
     follows the stay when its dates or room change. Typing a charge makes it
     the desk's own; **Use room prices** puts it back.
+- **Housekeeping.** **Housekeeping** in the sidebar is every room and
+  whether it is ready: **To clean**, **Cleaning** or **Ready**. A check-out
+  marks its room to clean in the same transaction; people move it along from
+  there, and **Cleaning** may be skipped.
+  - The room that matters most is at the top: one with a guest due today
+    and not ready, then rooms just left, then rooms whose guest has not
+    checked out yet. **To do** lists only those; **All rooms** adds the ones
+    lived in, ready or off sale. A bar says how many are ready.
+  - Each card has one big button for the next step, shown at once and saved
+    behind it, with **Undo**. A ready room only gets small buttons, so a
+    stray thumb does not mark it dirty. Who did it last, and when, is on the
+    card.
+  - If someone else changed the room first, the tap is refused with their
+    name and the time (`from` on the request), rather than undoing their
+    work. The board reads itself again every 30 seconds and whenever the
+    screen comes back.
+  - A note per room ("AC remote missing") stays until somebody clears it.
+  - The front desk shows, beside each arrival still to check in, whether the
+    room is ready.
+  - **Housekeeping** is a role of its own, for a villa. The Owner picks it
+    when inviting. The board names no guests, and the API refuses that role
+    the bookings, bills, messages and prices; its menu holds the board alone,
+    and any other address in the workspace takes it there.
 - **Room blocks.** A room is taken off sale without a guest - maintenance,
   the owner's use, or something else with a note - from the calendar's
   chosen nights or its **Block nights** button. Owner and Reception both may.
@@ -497,10 +523,10 @@ Rules that the API enforces, not the interface:
 | `GET /api/businesses/:businessId/properties` | Member of that business |
 | `GET /api/businesses/:businessId/rooms` | Member of that business. Read-only. |
 | `POST /api/businesses/:businessId/rooms` | Owner of that business |
-| `GET /api/businesses/:businessId/bookings` | Member of that business. Upcoming stays, soonest arrival first. |
-| `GET /api/businesses/:businessId/bookings/day?date=` | Member of that business. One day's arrivals and departures; `date` defaults to today in the property's zone. |
-| `GET /api/businesses/:businessId/bookings/availability?arrival=&departure=` | Member of that business |
-| `GET /api/businesses/:businessId/bookings/calendar?from=&days=` | Member of that business. Every room, and the confirmed stays and room blocks holding a night in `[from, from + days)`; `from` defaults to today in the property's zone, `days` to 14 (1 to 62). |
+| `GET /api/businesses/:businessId/bookings` | Owner or Reception. Upcoming stays, soonest arrival first. |
+| `GET /api/businesses/:businessId/bookings/day?date=` | Owner or Reception. One day's arrivals and departures; `date` defaults to today in the property's zone. |
+| `GET /api/businesses/:businessId/bookings/availability?arrival=&departure=` | Owner or Reception |
+| `GET /api/businesses/:businessId/bookings/calendar?from=&days=` | Owner or Reception. Every room, and the confirmed stays and room blocks holding a night in `[from, from + days)`; `from` defaults to today in the property's zone, `days` to 14 (1 to 62). |
 | `POST /api/businesses/:businessId/room-blocks` | Owner or Reception. `{ roomId, start, end, reason, note?, requestKey }` takes `[start, end)` off sale; `reason` is `MAINTENANCE`, `OWNER_USE` or `OTHER` (which needs a note). 409 over a guest or another block. |
 | `DELETE /api/businesses/:businessId/room-blocks/:blockId` | Owner or Reception. Puts the room back on sale: `deleted` for a block still to come, `ended` (today) for one under way; 409 when already over. |
 | `POST /api/businesses/:businessId/bookings` | Member of that business: Owner or Reception |
@@ -524,10 +550,12 @@ Rules that the API enforces, not the interface:
 | `POST .../exchange-rate/refresh` · `PUT` · `DELETE .../exchange-rate/house` | Owner. Fetches the market rate now; sets or clears the house rate. |
 | `GET /api/businesses/:businessId/bookings/:bookingId/bill` | Owner or Reception. The stay's bill, made on first read. |
 | `PUT .../bill/room` · `POST .../bill/lines` · `DELETE .../bill/lines/:lineId` | Owner or Reception, while the bill is open. `PUT .../bill/room` takes `{ amount?, currency?, collectedBy? }`, or `{ usePrices: true }` to price the room charge from the room prices (409 when a night has no price). |
-| `GET /api/businesses/:businessId/room-prices` | Member of that business. The currency, each room's `nightlyRate`, and the seasons with their prices. |
+| `GET /api/businesses/:businessId/housekeeping` | Owner, Reception or Housekeeping, of a villa. `{ board: { today, timezone, rooms } }`: each room's `status` (`DIRTY`, `CLEANING`, `CLEAN`), who changed it and when, its `note`, and today's `leaving`, `arriving`, `occupied`, `staying`, `blocked` and `nextArrival`. No guest names. |
+| `PATCH /api/businesses/:businessId/housekeeping/rooms/:roomId` | Owner, Reception or Housekeeping. `{ status?, from?, note? }`; a different status than `from` now is a 409 naming who changed it. A note is at most 200 characters; `""` or `null` clears it. Answers `{ board, changed }`. |
+| `GET /api/businesses/:businessId/room-prices` | Owner or Reception. The currency, each room's `nightlyRate`, and the seasons with their prices. |
 | `PUT /api/businesses/:businessId/room-prices` | Owner. `{ currency?, rooms: [{ roomId, nightlyRate }] }`; null clears a price. Every price is checked before any is saved; a 400 names each room (`room:<id>`). |
 | `POST` · `PUT /api/businesses/:businessId/room-prices/seasons[/:seasonId]` · `DELETE …/seasons/:seasonId` | Owner. `{ name, start, end, rates: [{ roomId, amount }] }`, `end` the first night after; at most 366 nights; 409 over another season. |
-| `GET /api/businesses/:businessId/room-prices/quote?roomId=&arrival=&departure=` | Member of that business. One room and stay, priced night by night: `{ currency, nights, total, missingNights, runs }`. The availability search carries the same `price` for each free room. |
+| `GET /api/businesses/:businessId/room-prices/quote?roomId=&arrival=&departure=` | Owner or Reception. One room and stay, priced night by night: `{ currency, nights, total, missingNights, runs }`. The availability search carries the same `price` for each free room. |
 | `POST .../bill/payments` · `DELETE .../bill/payments/:paymentId` | Owner or Reception. Removing a payment only while open. |
 | `POST .../bill/finalize` | Owner or Reception. Numbers and fixes the bill. |
 | `POST .../bill/reopen` | Owner |
@@ -616,7 +644,14 @@ priced at booking and kept when prices change, a channel's stay left alone,
 the guest's bill showing the charge but not the arithmetic, repricing a
 moved stay until a charge is typed, **Use room prices**, and roles. The
 pricing arithmetic has unit tests in `apps/api/src/billing/pricing.spec.ts`
-and `apps/web/lib/prices.test.ts`. The web app's calendar arithmetic has
+and `apps/web/lib/prices.test.ts`. Housekeeping
+(`housekeeping.e2e-spec.ts`) covers rooms starting ready, what today means
+for each room without a guest's name in the answer, a check-out marking its
+room to clean, moving a room along, a change somebody else made first
+refused with their name, notes trimmed, kept and cleared, field checks,
+another villa's rooms and a restaurant, and the Housekeeping role reaching
+the board and refused every route that names a guest. The board's order and
+wording are unit tested in `apps/web/lib/housekeeping.test.ts`. The web app's calendar arithmetic has
 unit tests in `apps/web/lib/calendar.test.ts` (`npm test --workspace @serandesk/web`). Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
@@ -688,8 +723,10 @@ stays, no per-guest pricing, no discounts, and nothing is pushed to the
 channels. There is no guest profile carried between stays, no document scan
 or photo, and no
 drag-to-move on a touch screen (the stay's sheet changes it there), and a block's dates are not edited in place (end it and block again). Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
-it is the shift, not a diary. A turnover is shown, not tracked - there is no
-housekeeping state, so nothing on the screen claims a room has been cleaned.
+it is the shift, not a diary. Housekeeping has three states and a note: no
+inspections, no linen or minibar counts, no daily service for a room that is
+lived in (it can be moved along by hand), and nothing is sent to anyone's
+phone; the board is read, not pushed.
 
 **Channel sync is iCal only.** iCal carries dates and nothing else: an
 imported stay is named "Airbnb booking" and so on, with no guest name, price

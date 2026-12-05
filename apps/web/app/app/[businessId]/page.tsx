@@ -9,6 +9,7 @@ import {
   PageHeader,
   SectionTitle,
   Spinner,
+  StatusDot,
   TextLink,
 } from '../../components/ui';
 import {
@@ -26,6 +27,7 @@ import { WhatsAppIcon } from '../../components/sheet';
 import {
   api,
   type Booking,
+  type HousekeepingStatus,
   type MessageKind,
   type PendingInvitation,
   type Property,
@@ -59,8 +61,13 @@ import {
 export default function OverviewPage() {
   const { business } = useWorkspace();
 
+  // Housekeeping never gets here: the workspace chrome takes them to their
+  // board instead.
   return hasRooms(business.type) ? <FrontDesk /> : <BusinessOverview />;
 }
+
+/** Whether each room is ready, by room id; null until read, or if it could not be. */
+type Readiness = Map<string, HousekeepingStatus> | null;
 
 /* ------------------------------------------------------------------ *
  * The front desk
@@ -118,6 +125,31 @@ function FrontDesk() {
    * follows the property across midnight.
    */
   const [today, setToday] = useState<string | null>(null);
+
+  /**
+   * Whether each room is ready for its guest, from the housekeeping board.
+   * A nice-to-have beside the day: if it cannot be read, the arrivals are
+   * shown without it rather than not at all.
+   */
+  const [readiness, setReadiness] = useState<Readiness>(null);
+  const readReadiness = useCallback(async () => {
+    const result = await api.housekeeping(businessId);
+    if (result.ok) {
+      setReadiness(new Map(result.data.board.rooms.map((room) => [room.id, room.status])));
+    }
+  }, [businessId]);
+
+  useEffect(() => {
+    let live = true;
+    void api.housekeeping(businessId).then((result) => {
+      if (live && result.ok) {
+        setReadiness(new Map(result.data.board.rooms.map((room) => [room.id, room.status])));
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [businessId]);
 
   /** The arrival whose check-in sheet is open, if any. */
   const [checkingIn, setCheckingIn] = useState<Booking | null>(null);
@@ -330,6 +362,7 @@ function FrontDesk() {
           onCheckIn={showing === 'today' ? setCheckingIn : undefined}
           onMessage={openMessaging}
           onBill={setBilling}
+          readiness={showing === 'today' ? readiness : null}
         />
         <DayList
           heading="Departures"
@@ -361,7 +394,11 @@ function FrontDesk() {
           businessId={businessId}
           booking={checkingOut}
           onClose={closeCheckOut}
-          onChanged={applySaved}
+          onChanged={(saved) => {
+            applySaved(saved);
+            // A check-out marks the room to clean.
+            void readReadiness();
+          }}
           onOpenBill={(booking) => {
             setCheckingOut(null);
             setBilling(booking);
@@ -475,6 +512,7 @@ function DayList({
   onCheckOut,
   onMessage,
   onBill,
+  readiness = null,
 }: {
   heading: string;
   bookings: Booking[];
@@ -493,6 +531,8 @@ function DayList({
   onMessage?: (booking: Booking) => void;
   /** Opens the guest's bill. */
   onBill?: (booking: Booking) => void;
+  /** Whether each room is ready, for arrivals still to check in. */
+  readiness?: Readiness;
 }) {
   const noun = direction === 'arrival' ? 'arrivals' : 'departures';
 
@@ -524,6 +564,7 @@ function DayList({
                 onCheckOut={onCheckOut}
                 onMessage={onMessage}
                 onBill={onBill}
+                ready={readiness?.get(booking.roomId)}
               />
             </li>
           ))}
@@ -553,6 +594,7 @@ function DayEntry({
   onCheckOut,
   onMessage,
   onBill,
+  ready,
 }: {
   booking: Booking;
   direction: 'arrival' | 'departure';
@@ -561,6 +603,8 @@ function DayEntry({
   onCheckOut?: (booking: Booking) => void;
   onMessage?: (booking: Booking) => void;
   onBill?: (booking: Booking) => void;
+  /** The room's housekeeping status, when known. */
+  ready?: HousekeepingStatus;
 }) {
   const checkedIn = booking.checkedInAt !== null;
   const checkedOut = booking.checkedOutAt !== null;
@@ -595,6 +639,20 @@ function DayEntry({
             <span className="text-ink-soft">Room </span>
             {booking.roomName}
           </p>
+
+          {/* Whether the room is ready, for a guest still to arrive: the desk
+          should not hand over a key to a room nobody has cleaned. */}
+          {direction === 'arrival' && !checkedIn && ready && (
+            <p className="mt-1.5" data-room-ready={ready}>
+              <StatusDot tone={ready === 'CLEAN' ? 'ok' : ready === 'CLEANING' ? 'waiting' : 'stale'}>
+                {ready === 'CLEAN'
+                  ? 'Room ready'
+                  : ready === 'CLEANING'
+                    ? 'Room being cleaned'
+                    : 'Room not cleaned yet'}
+              </StatusDot>
+            </p>
+          )}
 
           {/* The rest of the stay, so an arrival is not a name without a length
           and a departure is not one without a history. */}

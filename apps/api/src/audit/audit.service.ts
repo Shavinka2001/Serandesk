@@ -28,6 +28,8 @@ export type AuditAction =
   | 'room_block.created'
   | 'room_block.removed'
   | 'room_block.ended'
+  | 'room.housekeeping_changed'
+  | 'room.housekeeping_note'
   | 'room_prices.changed'
   | 'rate_season.created'
   | 'rate_season.changed'

@@ -19,8 +19,8 @@ import {
   StatusDot,
   type MenuAction,
 } from '../../../components/ui';
-import { canManageTeam, useWorkspace } from '../../../components/workspace';
-import { api, type PendingInvitation, type TeamMember } from '@/lib/api';
+import { canManageTeam, hasRooms, roleLabel, useWorkspace } from '../../../components/workspace';
+import { api, type InvitableRole, type PendingInvitation, type TeamMember } from '@/lib/api';
 import {
   emailProblem,
   fieldOf,
@@ -108,6 +108,7 @@ function TeamScreen() {
   // member" is one action from there rather than two.
   const [inviteOpen, setInviteOpen] = useState(params.get('invite') === '1');
   const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<InvitableRole>('RECEPTION');
   const [inviteError, setInviteError] = useState<string | undefined>(undefined);
   const [invite, setInvite] = useState<InviteState>({ kind: 'idle' });
 
@@ -219,11 +220,11 @@ function TeamScreen() {
     setMessage(null);
     setInvite({ kind: 'sending' });
 
-    const result = await api.invite(businessId, email);
+    const result = await api.invite(businessId, email, inviteRole);
 
     if (result.ok) {
       setInvite({ kind: 'idle' });
-      setMessage({ tone: 'ok', text: `Invitation sent to ${email}.` });
+      setMessage({ tone: 'ok', text: `Invitation sent to ${email} as ${roleLabel(inviteRole)}.` });
       setInviteEmail('');
       setInviteOpen(false);
 
@@ -367,7 +368,7 @@ function TeamScreen() {
       {inviteOpen && (
         <Card>
           <form
-            className="flex flex-col gap-4 sm:flex-row sm:items-start"
+            className="flex flex-col gap-5"
             onSubmit={(event) => {
               event.preventDefault();
               // Guarded as well as disabled: Enter in the field would
@@ -377,10 +378,14 @@ function TeamScreen() {
             }}
             noValidate
           >
+            {hasRooms(business.type) && (
+              <RolePicker value={inviteRole} onChange={setInviteRole} />
+            )}
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
             <div className="min-w-0 flex-1">
               <Field
                 ref={inviteInput}
-                label="Invite reception staff"
+                label={hasRooms(business.type) ? 'Their email address' : 'Invite reception staff'}
                 name="email"
                 type="email"
                 inputMode="email"
@@ -418,6 +423,7 @@ function TeamScreen() {
               >
                 Cancel
               </Button>
+            </div>
             </div>
           </form>
 
@@ -637,10 +643,65 @@ function TeamScreen() {
       )}
 
       <p className="text-sm leading-relaxed text-ink-soft">
-        Reception staff get the workspace without team management.{' '}
+        Reception works the desk without team management.
+        {hasRooms(business.type) &&
+          ' Housekeeping sees only the housekeeping board: no guest names, bookings or bills.'}{' '}
         <InlineLink href={workspaceHref}>Back to the overview</InlineLink>
       </p>
     </>
+  );
+}
+
+const ROLE_CHOICES: { role: InvitableRole; title: string; detail: string }[] = [
+  {
+    role: 'RECEPTION',
+    title: 'Reception',
+    detail: 'Bookings, check-in and out, bills and messages.',
+  },
+  {
+    role: 'HOUSEKEEPING',
+    title: 'Housekeeping',
+    detail: 'The housekeeping board only. No guest names, bookings or bills.',
+  },
+];
+
+/** Who they will be: two cards rather than a select, because the difference needs saying. */
+function RolePicker({
+  value,
+  onChange,
+}: {
+  value: InvitableRole;
+  onChange: (role: InvitableRole) => void;
+}) {
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-2">
+      <legend className="mb-2 text-sm font-medium text-ink">Invite them as</legend>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {ROLE_CHOICES.map((choice) => (
+          <label
+            key={choice.role}
+            className={`flex cursor-pointer items-start gap-3 rounded-xl border px-4 py-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-lagoon/40 ${
+              value === choice.role
+                ? 'border-lagoon bg-lagoon/5'
+                : 'border-sand-deep bg-porcelain hover:bg-sand-soft'
+            }`}
+          >
+            <input
+              type="radio"
+              name="invite-role"
+              value={choice.role}
+              checked={value === choice.role}
+              onChange={() => onChange(choice.role)}
+              className="mt-1 size-4 shrink-0 accent-lagoon"
+            />
+            <span className="min-w-0">
+              <span className="block font-medium text-ink">{choice.title}</span>
+              <span className="mt-0.5 block text-sm text-ink-soft">{choice.detail}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 

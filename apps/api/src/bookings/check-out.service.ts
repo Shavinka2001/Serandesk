@@ -15,6 +15,7 @@ import { toIsoDate, todayInZone, type IsoDate } from '../common/dates.js';
 import { fieldError } from '../common/field-error.js';
 import { formatMoney } from '../common/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { markRoomDirty } from './housekeeping.service.js';
 import { BookingsService, type BookingSummary } from './bookings.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 
@@ -229,6 +230,9 @@ export class CheckOutService {
           },
           select: RECORD_SELECT,
         });
+
+        // The guest has left the room: it needs cleaning before the next one.
+        await markRoomDirty(tx, stay.roomId, actor.id);
 
         await this.audit.record(
           {

@@ -629,17 +629,19 @@ export function Notice({
 }
 
 /** Never stretches: it is a label, not a bar. */
-export function RoleBadge({ role }: { role: 'OWNER' | 'RECEPTION' }) {
+export function RoleBadge({ role }: { role: 'OWNER' | 'RECEPTION' | 'HOUSEKEEPING' }) {
   const styles =
     role === 'OWNER'
       ? 'border-lagoon/25 bg-lagoon/10 text-lagoon'
-      : 'border-sand-deep bg-sand-soft text-ink-soft';
+      : role === 'HOUSEKEEPING'
+        ? 'border-apricot bg-apricot/25 text-ink'
+        : 'border-sand-deep bg-sand-soft text-ink-soft';
 
   return (
     <span
       className={`inline-flex w-fit shrink-0 items-center rounded-full border px-2.5 py-1 text-xs font-semibold tracking-[0.08em] whitespace-nowrap uppercase ${styles}`}
     >
-      {role === 'OWNER' ? 'Owner' : 'Reception'}
+      {{ OWNER: 'Owner', RECEPTION: 'Reception', HOUSEKEEPING: 'Housekeeping' }[role]}
     </span>
   );
 }

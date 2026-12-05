@@ -37,9 +37,10 @@ export class TeamController {
   }
 
   /**
-   * This milestone grants Reception only. The role is still validated against
-   * the enum rather than assumed, so adding more roles later cannot silently
-   * widen what this endpoint accepts.
+   * Grants Reception or Housekeeping; never Owner. The roles are listed
+   * rather than taken from the enum, so a role added later cannot silently
+   * widen what this endpoint accepts. Housekeeping is for a villa: a
+   * restaurant has no rooms to clean.
    */
   @Can(BusinessPolicy, 'manageTeam', (context) => [
     context.switchToHttp().getRequest().params.businessId,
@@ -53,7 +54,10 @@ export class TeamController {
   ) {
     const businessId = requireUuid(businessIdParam, 'businessId');
     const email = requireEmail(body);
-    const role = requireEnum(body, 'role', [MembershipRole.RECEPTION] as const);
+    const role = requireEnum(body, 'role', [
+      MembershipRole.RECEPTION,
+      MembershipRole.HOUSEKEEPING,
+    ] as const);
 
     const invitation = await this.invitations.invite(actor, businessId, {
       email,

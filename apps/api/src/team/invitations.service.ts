@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BusinessStatus, InvitationStatus, MembershipRole, Prisma } from '@prisma/client';
+import { BusinessStatus, BusinessType, InvitationStatus, MembershipRole, Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service.js';
 import { MailService } from '../mail/mail.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -51,6 +51,9 @@ export class InvitationsService {
     const email = input.email.normalize('NFC').trim().toLowerCase();
 
     const business = await this.requireActiveBusiness(businessId);
+    if (input.role === MembershipRole.HOUSEKEEPING && business.type !== BusinessType.VILLA) {
+      throw new BadRequestException('Housekeeping is for a villa: this workspace has no rooms.');
+    }
 
     const alreadyMember = await this.prisma.membership.findFirst({
       where: { businessId, user: { email } },

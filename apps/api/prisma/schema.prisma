@@ -60,6 +60,7 @@ model User {
   paymentsReceived   Payment[]
   roomBlocksAdded    RoomBlock[]
   rateSeasonsCreated RateSeason[]
+  roomsTidied        Room[]            @relation("RoomHousekeepingChangedBy")
 
   @@map("user")
 }
@@ -193,25 +194,35 @@ model Property {
 /// schema, and the application check alone would lose a race between two
 /// concurrent submissions of the same name.
 model Room {
-  id              String   @id @default(uuid()) @db.Uuid
-  propertyId      String   @map("property_id") @db.Uuid
-  name            String
+  id                      String             @id @default(uuid()) @db.Uuid
+  propertyId              String             @map("property_id") @db.Uuid
+  name                    String
   /// The secret in this room's exported iCal address. Channels fetch that
   /// address with no session, so this token is its whole access control.
   /// Written by the column default (two random UUIDs, 64 hex characters),
   /// never by the application.
-  icalExportToken String   @unique @default(dbgenerated("(replace((gen_random_uuid())::text, '-'::text, ''::text) || replace((gen_random_uuid())::text, '-'::text, ''::text))")) @map("ical_export_token")
+  icalExportToken         String             @unique @default(dbgenerated("(replace((gen_random_uuid())::text, '-'::text, ''::text) || replace((gen_random_uuid())::text, '-'::text, ''::text))")) @map("ical_export_token")
   /// One night's price, in minor units of the property's rate currency;
   /// null while the owner has not set it.
-  nightlyRate     Int?     @map("nightly_rate")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  nightlyRate             Int?               @map("nightly_rate")
+  /// Whether the room is ready for a guest. A check-out makes it DIRTY;
+  /// housekeeping moves it on.
+  housekeepingStatus      HousekeepingStatus @default(CLEAN) @map("housekeeping_status")
+  /// When the status last changed; null for a room nobody has touched.
+  housekeepingChangedAt   DateTime?          @map("housekeeping_changed_at")
+  housekeepingChangedById String?            @map("housekeeping_changed_by_id") @db.Uuid
+  /// What housekeeping should know about the room, like "AC remote missing".
+  /// At most 200 characters; kept until someone clears it.
+  housekeepingNote        String?            @map("housekeeping_note")
+  createdAt               DateTime           @default(now()) @map("created_at")
+  updatedAt               DateTime           @updatedAt @map("updated_at")
 
-  property     Property      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
-  bookings     Booking[]
-  channelFeeds ChannelFeed[]
-  blocks       RoomBlock[]
-  seasonRates  SeasonRate[]
+  property              Property      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  housekeepingChangedBy User?         @relation("RoomHousekeepingChangedBy", fields: [housekeepingChangedById], references: [id], onDelete: SetNull)
+  bookings              Booking[]
+  channelFeeds          ChannelFeed[]
+  blocks                RoomBlock[]
+  seasonRates           SeasonRate[]
 
   @@index([propertyId])
   @@map("room")
@@ -358,6 +369,14 @@ model RoomBlock {
 }
 
 /// Why a room is off sale.
+enum HousekeepingStatus {
+  DIRTY
+  CLEANING
+  CLEAN
+
+  @@map("housekeeping_status")
+}
+
 enum RoomBlockReason {
   MAINTENANCE
   OWNER_USE
@@ -587,6 +606,8 @@ enum BusinessStatus {
 enum MembershipRole {
   OWNER
   RECEPTION
+  /// Sees the rooms and their housekeeping, and nothing about the guests.
+  HOUSEKEEPING
 
   @@map("membership_role")
 }
