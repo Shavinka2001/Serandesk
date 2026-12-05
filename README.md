@@ -331,6 +331,25 @@ Rules that the API enforces, not the interface:
     form with the room and dates filled in, or **Block**. Its stepper changes
     the length from the keyboard or on a phone, where a swipe scrolls instead.
     If the room went in the meantime, the form says so and shows what is left.
+- **Changing a stay.** A stay's dates, room and name are changed from its
+  sheet (**Change dates or room**, on the calendar and the bookings list), or
+  on the calendar by dragging its bar: the body moves it to other days or
+  another room, an end changes the arrival or the departure.
+  - A drop never saves on its own. The stay's dashed shadow shows where it
+    would land (red over a guest or a block), and a bar at the bottom asks:
+    **Move**, **Extend** or **Shorten stay**, with Enter to confirm and
+    Escape to put it back. A saved change can be undone from the message
+    that follows.
+  - The form lists every room as free or taken on the new dates, leaving the
+    stay itself out, and keeps what was typed when the API refuses.
+  - The API decides: a clash with a guest or a block is refused naming it,
+    and the screen reads the calendar again. A checked-in guest keeps the
+    arrival date but may change room or departure; a stay from a channel,
+    a checked-out guest, a stay already over or one with a final bill is
+    not changed. When the number of nights changes on a bill that already
+    has a room charge, the message says to check it, because that charge
+    is typed by hand.
+  - Dragging is for the mouse; on a phone the sheet does the same.
 - **Room blocks.** A room is taken off sale without a guest - maintenance,
   the owner's use, or something else with a note - from the calendar's
   chosen nights or its **Block nights** button. Owner and Reception both may.
@@ -465,6 +484,7 @@ Rules that the API enforces, not the interface:
 | `POST /api/businesses/:businessId/room-blocks` | Owner or Reception. `{ roomId, start, end, reason, note?, requestKey }` takes `[start, end)` off sale; `reason` is `MAINTENANCE`, `OWNER_USE` or `OTHER` (which needs a note). 409 over a guest or another block. |
 | `DELETE /api/businesses/:businessId/room-blocks/:blockId` | Owner or Reception. Puts the room back on sale: `deleted` for a block still to come, `ended` (today) for one under way; 409 when already over. |
 | `POST /api/businesses/:businessId/bookings` | Member of that business: Owner or Reception |
+| `PATCH /api/businesses/:businessId/bookings/:bookingId` | Owner or Reception. `{ roomId?, arrival?, departure?, guestName? }` changes a stay; returns `{ booking, changed, billNeedsReview }`. 409 over a guest or a block, for a channel's stay, a checked-out guest, a final bill, or a checked-in guest's arrival. |
 | `POST /api/businesses/:businessId/bookings/:bookingId/cancel` | Member of that business: Owner or Reception |
 | `GET /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. The stay and its check-in record (`null` until then). |
 | `PUT /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. Checks in, or corrects the record. |
@@ -558,7 +578,12 @@ year end, Reception and a restaurant. Room blocks (`room-blocks.e2e-spec.ts`)
 cover the calendar, the search and the booking refusal with half-open edges,
 a block over a guest or another block, a repeated submission, a block and a
 booking racing for the same nights, field-by-field validation, deleting and
-ending a block, roles and other villas, and the iCal export and import. The web app's calendar arithmetic has
+ending a block, roles and other villas, and the iCal export and import.
+Changing a stay (`booking-changes.e2e-spec.ts`) covers moving room, dates and
+name, an unchanged request, a clash with a guest or a block and a turnover,
+two desks racing for one room, a checked-in guest, past and ended stays,
+cancelled, channel, checked-out and final-bill stays, the bill review flag,
+validation, roles, and availability leaving the stay itself out. The web app's calendar arithmetic has
 unit tests in `apps/web/lib/calendar.test.ts` (`npm test --workspace @serandesk/web`). Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
@@ -621,13 +646,14 @@ recorded in rupees only.
 Rooms themselves stop at creation and listing in this milestone: there is no
 rename, no removal and no per-room detail screen yet.
 
-Bookings stop at manual creation, cancellation, availability, the upcoming
-list, the front desk day, check-in and check-out. There is no amendment
-(an early check-out keeps the booked nights held),
+Bookings stop at manual creation, changing dates, room and name,
+cancellation, availability, the upcoming list, the front desk day, check-in
+and check-out. An early check-out keeps the booked nights held unless the
+departure is changed first; a changed stay's room charge is not repriced
+(the message says to check it). There are
 no rate plans, no guest profile carried between stays, no document scan
 or photo, and no
-moving a stay on the calendar (moving a stay means cancelling and booking
-again), and a block's dates are not edited in place (end it and block again). Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
+drag-to-move on a touch screen (the stay's sheet changes it there), and a block's dates are not edited in place (end it and block again). Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
 it is the shift, not a diary. A turnover is shown, not tracked - there is no
 housekeeping state, so nothing on the screen claims a room has been cleaned.
 

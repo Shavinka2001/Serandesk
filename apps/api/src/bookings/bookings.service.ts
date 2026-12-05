@@ -16,6 +16,7 @@ import {
 import { AuditService } from '../audit/audit.service.js';
 import {
   addDays,
+  formatLongDate,
   nightsBetween,
   toDateColumn,
   toIsoDate,
@@ -25,7 +26,12 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { BLOCK_INCLUDE, toBlockSummary, type RoomBlockSummary } from './room-blocks.service.js';
-import { blockedSentence, blockOverlapping, lockRoom } from './room-nights.js';
+import {
+  blockedSentence,
+  blockOverlapping,
+  lockRoom,
+  staysOverlapping,
+} from './room-nights.js';
 
 /** The longest stretch the calendar reads at once: two months. */
 export const CALENDAR_MAX_DAYS = 62;
@@ -117,6 +123,17 @@ class AlreadySubmitted extends Error {}
 
 /** Raised inside the transaction when a block holds one of the nights. */
 class Blocked extends Error {}
+
+/** A refusal decided inside a transaction, carried out of it as a 409. */
+class Refused extends Error {}
+
+/** What a change to a stay may set. Anything left out stays as it is. */
+export type StayChange = {
+  roomId?: string;
+  arrival?: IsoDate;
+  departure?: IsoDate;
+  guestName?: string;
+};
 
 @Injectable()
 export class BookingsService {
@@ -342,6 +359,7 @@ export class BookingsService {
     businessId: string,
     arrival: IsoDate,
     departure: IsoDate,
+    excludeBookingId: string | null = null,
   ): Promise<{
     arrival: IsoDate;
     departure: IsoDate;
@@ -361,6 +379,8 @@ export class BookingsService {
             status: BookingStatus.CONFIRMED,
             arrivalDate: { lt: toDateColumn(departure) },
             departureDate: { gt: toDateColumn(arrival) },
+            // A stay being moved does not stand in its own way.
+            ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
           },
         },
         // Nor a room taken off sale for any of those nights.
@@ -664,6 +684,275 @@ export class BookingsService {
       booking: await this.readBooking(booking.id),
       alreadyCancelled: !cancelled,
     };
+  }
+
+  /**
+   * Changes a stay: its room, its dates, or the name it is under.
+   *
+   * What may change depends on where the stay stands, and every refusal is a
+   * sentence the desk can act on:
+   *
+   *   - a cancelled stay, a stay from a channel's calendar (changed on the
+   *     channel, and the next sync moves it here), a checked-out stay, and a
+   *     stay whose bill is final (reopen the bill first) cannot change;
+   *   - a guest who has checked in keeps their arrival date - they are here -
+   *     but may move room, stay longer or leave sooner, though not before
+   *     today;
+   *   - a stay not yet checked in may move anywhere from today on, keeping
+   *     its arrival date if that has already passed and only the departure
+   *     moves; one that has already ended is history and is refused.
+   *
+   * The nights are held to the same two rules as a new booking: no other
+   * confirmed stay (`booking_one_room_per_night`, the authority) and no room
+   * block (read under the room's lock, as every writer does). A clash names
+   * what is in the way.
+   *
+   * The booking row is locked first, then the bill row, then the room: the
+   * order the check-out takes, so the two cannot deadlock. Everything that
+   * decides the answer is read after those locks, so a check-in, a
+   * cancellation or a bill being finalised at the same moment is either
+   * seen or waits.
+   *
+   * Sending what the stay already is changes nothing and is not an error:
+   * `changed` is false. `billNeedsReview` is true when the number of nights
+   * changed and the bill already carries a room charge, which was entered
+   * for the whole stay and is not recalculated here.
+   */
+  async change(
+    actor: AuthUser,
+    businessId: string,
+    bookingId: string,
+    input: StayChange,
+  ): Promise<{
+    booking: BookingSummary;
+    changed: boolean;
+    billNeedsReview: boolean;
+  }> {
+    const business = await this.requireVillaBusiness(businessId);
+    const today = todayInZone(business.timezone);
+    const villa = { businessId: business.id, kind: PropertyKind.VILLA };
+
+    const found = await this.prisma.booking.findFirst({
+      where: { id: bookingId, property: villa },
+      select: { id: true },
+    });
+    if (!found) throw new NotFoundException('Booking not found.');
+
+    // The room asked for, proved to be this villa's own before anything is
+    // locked. 404 like a booking of another business.
+    const targetRoom = input.roomId
+      ? await this.prisma.room.findFirst({
+          where: { id: input.roomId, property: villa },
+          select: { id: true, name: true },
+        })
+      : null;
+    if (input.roomId && !targetRoom)
+      throw new NotFoundException('Room not found.');
+
+    let refusal = '';
+    let blocked: Awaited<ReturnType<typeof blockOverlapping>> = null;
+    let clash: Awaited<ReturnType<typeof staysOverlapping>> = [];
+    let roomName = '';
+
+    const refuse = (sentence: string): never => {
+      refusal = sentence;
+      throw new Refused();
+    };
+
+    let outcome: { changed: boolean; billNeedsReview: boolean };
+    try {
+      outcome = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "booking" WHERE "id" = ${found.id}::uuid FOR UPDATE`;
+
+        const current = await tx.booking.findUniqueOrThrow({
+          where: { id: found.id },
+          select: {
+            id: true,
+            propertyId: true,
+            roomId: true,
+            guestName: true,
+            arrivalDate: true,
+            departureDate: true,
+            status: true,
+            source: true,
+            channelFeedId: true,
+            room: { select: { name: true } },
+            checkIn: {
+              select: {
+                checkedInAt: true,
+                checkOut: { select: { bookingId: true } },
+              },
+            },
+          },
+        });
+        const bill = (
+          await tx.$queryRaw<
+            {
+              status: string;
+              invoice_number: string | null;
+              room_amount: number | null;
+            }[]
+          >`
+            SELECT "status", "invoice_number", "room_amount" FROM "bill"
+            WHERE "booking_id" = ${found.id}::uuid
+            FOR SHARE
+          `
+        )[0];
+
+        const was = {
+          roomId: current.roomId,
+          arrival: toIsoDate(current.arrivalDate),
+          departure: toIsoDate(current.departureDate),
+          guestName: current.guestName,
+        };
+        const next = {
+          roomId: targetRoom?.id ?? was.roomId,
+          arrival: input.arrival ?? was.arrival,
+          departure: input.departure ?? was.departure,
+          guestName: input.guestName ?? was.guestName,
+        };
+        roomName = targetRoom?.name ?? current.room.name;
+
+        const moved = {
+          room: next.roomId !== was.roomId,
+          arrival: next.arrival !== was.arrival,
+          departure: next.departure !== was.departure,
+          name: next.guestName !== was.guestName,
+        };
+        if (!moved.room && !moved.arrival && !moved.departure && !moved.name) {
+          return { changed: false, billNeedsReview: false };
+        }
+
+        if (current.status !== BookingStatus.CONFIRMED) {
+          refuse('This booking has been cancelled, so it cannot be changed.');
+        }
+        if (current.channelFeedId !== null) {
+          const channel = SOURCE_NAMES[current.source];
+          refuse(
+            `This stay came from the ${channel} calendar. Change it on ${channel}; ` +
+              'the next sync moves it here.',
+          );
+        }
+        if (current.checkIn?.checkOut) {
+          refuse('This guest has checked out, so the stay cannot be changed.');
+        }
+        if (bill?.status === 'FINAL') {
+          refuse(
+            `The bill for this stay is final (invoice ${bill.invoice_number ?? ''}). ` +
+              'Reopen the bill before changing the stay.',
+          );
+        }
+
+        this.requireStay(next.arrival, next.departure);
+
+        const checkedIn = current.checkIn !== null;
+        if (checkedIn) {
+          if (moved.arrival) {
+            refuse(
+              `${current.guestName} checked in on ${formatLongDate(was.arrival)}, ` +
+                'so the arrival date cannot change.',
+            );
+          }
+          if (moved.departure && next.departure < today) {
+            throw new BadRequestException(
+              'departure: cannot be a day that has passed',
+            );
+          }
+        } else {
+          if (
+            was.departure <= today &&
+            (moved.room || moved.arrival || moved.departure)
+          ) {
+            refuse('This stay has already ended, so it cannot be moved.');
+          }
+          if (moved.arrival && next.arrival < today) {
+            throw new BadRequestException(
+              'arrival: a stay cannot be moved to a day that has passed',
+            );
+          }
+          if (moved.departure && next.departure <= today) {
+            throw new BadRequestException('departure: must be after today');
+          }
+        }
+
+        const nightsMoved = moved.room || moved.arrival || moved.departure;
+        if (nightsMoved) {
+          await lockRoom(tx, next.roomId);
+
+          blocked = await blockOverlapping(
+            tx,
+            next.roomId,
+            next.arrival,
+            next.departure,
+          );
+          if (blocked) throw new Blocked();
+
+          clash = await staysOverlapping(
+            tx,
+            next.roomId,
+            next.arrival,
+            next.departure,
+            current.id,
+          );
+          if (clash.length > 0) throw new Refused();
+        }
+
+        await tx.$executeRaw`
+          UPDATE "booking"
+          SET "room_id" = ${next.roomId}::uuid,
+              "arrival_date" = ${next.arrival}::date,
+              "departure_date" = ${next.departure}::date,
+              "guest_name" = ${next.guestName},
+              "updated_at" = now()
+          WHERE "id" = ${current.id}::uuid
+        `;
+
+        await this.audit.record(
+          {
+            action: 'booking.changed',
+            actorUserId: actor.id,
+            businessId: business.id,
+            metadata: {
+              propertyId: current.propertyId,
+              bookingId: current.id,
+              from: was,
+              to: next,
+            },
+          },
+          tx,
+        );
+
+        const nightsChanged =
+          nightsBetween(was.arrival, was.departure) !==
+          nightsBetween(next.arrival, next.departure);
+        return {
+          changed: true,
+          billNeedsReview:
+            nightsChanged && bill !== undefined && bill.room_amount !== null,
+        };
+      });
+    } catch (error) {
+      if (error instanceof Blocked && blocked) {
+        throw new ConflictException(blockedSentence(roomName, blocked));
+      }
+      if (error instanceof Refused && refusal)
+        throw new ConflictException(refusal);
+      if (
+        (error instanceof Refused && clash.length > 0) ||
+        isOverlapViolation(error)
+      ) {
+        const first = clash[0];
+        throw new ConflictException(
+          first
+            ? `${roomName} is booked for some of those nights: ${first.guestName}, ` +
+                `${formatLongDate(first.arrival)} to ${formatLongDate(first.departure)}.`
+            : `${roomName} has just been booked for some of those nights by someone else.`,
+        );
+      }
+      throw error;
+    }
+
+    return { booking: await this.readBooking(found.id), ...outcome };
   }
 
   // -------------------------------------------------------------------------

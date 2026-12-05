@@ -467,3 +467,134 @@ export function blockFormProblems(
 
   return problems;
 }
+
+// ---------------------------------------------------------------------------
+// Changing a stay on the calendar
+// ---------------------------------------------------------------------------
+
+/** What a drag on a stay's bar does: the whole bar, or one of its ends. */
+export type DragMode = "move" | "start" | "end";
+
+type ChangeableStay = Pick<
+  Booking,
+  | "id"
+  | "roomId"
+  | "arrival"
+  | "departure"
+  | "checkedInAt"
+  | "checkedOutAt"
+  | "imported"
+>;
+
+/**
+ * What may be changed about a stay, the way the API allows it, so the
+ * calendar never offers a drag that would only be refused. Null when nothing
+ * may: a channel's stay, a checked-out stay, or one already over.
+ *
+ * A checked-in guest keeps the arrival date, so the bar's start and its
+ * dates as a whole stay put; they may still move room and change the
+ * departure. A final bill is not known here, and the API says so on saving.
+ */
+export function stayChanges(
+  stay: ChangeableStay,
+  today: string,
+): { dates: boolean; start: boolean; end: boolean; room: boolean } | null {
+  if (stay.imported || stay.checkedOutAt) return null;
+  if (stay.checkedInAt)
+    return { dates: false, start: false, end: true, room: true };
+  if (stay.departure <= today) return null;
+  return { dates: true, start: true, end: true, room: true };
+}
+
+/** A stay's room and dates, as a drag or the form proposes them. */
+export type StayPlan = { roomId: string; arrival: string; departure: string };
+
+/**
+ * Where a drag puts a stay: `days` columns along, and into `roomId`.
+ *
+ * Held to what the API accepts, so the shadow never shows a place the stay
+ * cannot go: nothing moves into the past (a stay is pushed to start today
+ * instead), a stay keeps at least one night, and a checked-in guest's
+ * arrival does not move.
+ */
+export function planDrag(
+  stay: ChangeableStay,
+  mode: DragMode,
+  days: number,
+  roomId: string,
+  today: string,
+): StayPlan {
+  const rules = stayChanges(stay, today);
+  const unchanged = {
+    roomId: stay.roomId,
+    arrival: stay.arrival,
+    departure: stay.departure,
+  };
+  if (!rules) return unchanged;
+
+  if (mode === "move") {
+    const room = rules.room ? roomId : stay.roomId;
+    if (!rules.dates || days === 0) return { ...unchanged, roomId: room };
+    const nights = daysBetween(stay.arrival, stay.departure);
+    let arrival = addDays(stay.arrival, days);
+    if (arrival < today) arrival = today;
+    return { roomId: room, arrival, departure: addDays(arrival, nights) };
+  }
+
+  if (mode === "end") {
+    if (!rules.end || days === 0) return unchanged;
+    const earliest = [
+      addDays(stay.arrival, 1),
+      stay.checkedInAt ? today : addDays(today, 1),
+    ].sort()[1];
+    let departure = addDays(stay.departure, days);
+    if (departure < earliest) departure = earliest;
+    return { ...unchanged, departure };
+  }
+
+  if (!rules.start || days === 0) return unchanged;
+  let arrival = addDays(stay.arrival, days);
+  if (arrival < today) arrival = today;
+  const latest = addDays(stay.departure, -1);
+  if (arrival > latest) arrival = latest;
+  return { ...unchanged, arrival };
+}
+
+/** True when a plan is where the stay already is. */
+export function samePlan(stay: StayPlan, plan: StayPlan): boolean {
+  return (
+    stay.roomId === plan.roomId &&
+    stay.arrival === plan.arrival &&
+    stay.departure === plan.departure
+  );
+}
+
+/**
+ * What stands in the way of a plan on screen: another stay's guest name or a
+ * block's title, or null. Advice only, from what was read; the API decides.
+ */
+export function planClash(
+  plan: StayPlan,
+  stayId: string,
+  bookings: Pick<
+    Booking,
+    "id" | "roomId" | "arrival" | "departure" | "guestName"
+  >[],
+  blocks: Pick<RoomBlock, "roomId" | "start" | "end" | "reason" | "note">[],
+): string | null {
+  const overlaps = (arrival: string, departure: string) =>
+    arrival < plan.departure && departure > plan.arrival;
+
+  const stay = bookings.find(
+    (other) =>
+      other.id !== stayId &&
+      other.roomId === plan.roomId &&
+      overlaps(other.arrival, other.departure),
+  );
+  if (stay) return stay.guestName;
+
+  const block = blocks.find(
+    (other) => other.roomId === plan.roomId && overlaps(other.start, other.end),
+  );
+  return block ? `a block (${blockTitle(block)})` : null;
+}

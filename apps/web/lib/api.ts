@@ -598,7 +598,13 @@ export const api = {
    * a failed call is a different thing entirely, and the caller must not let
    * the two collapse into each other.
    */
-  availability: (businessId: string, arrival: string, departure: string) =>
+  availability: (
+    businessId: string,
+    arrival: string,
+    departure: string,
+    /** A stay being moved, which does not stand in its own way. */
+    excludeBooking?: string,
+  ) =>
     call<{
       arrival: string;
       departure: string;
@@ -606,7 +612,8 @@ export const api = {
       rooms: AvailableRoom[];
     }>(
       `/businesses/${businessId}/bookings/availability` +
-        `?arrival=${encodeURIComponent(arrival)}&departure=${encodeURIComponent(departure)}`,
+        `?arrival=${encodeURIComponent(arrival)}&departure=${encodeURIComponent(departure)}` +
+        (excludeBooking ? `&excludeBooking=${encodeURIComponent(excludeBooking)}` : ''),
     ),
 
   /**
@@ -640,6 +647,24 @@ export const api = {
       method: 'POST',
       body,
     }),
+
+  /**
+   * Changes a stay: any of its room, dates and name; what is left out stays.
+   *
+   * `changed` is false when the stay already was what was sent.
+   * `billNeedsReview` says the nights changed under a room charge entered for
+   * the old stay. A 409 is a clash (another stay, a block), a checked-in
+   * guest's arrival, a final bill, a channel's stay or a checked-out stay.
+   */
+  changeBooking: (
+    businessId: string,
+    bookingId: string,
+    body: { roomId?: string; arrival?: string; departure?: string; guestName?: string },
+  ) =>
+    call<{ booking: Booking; changed: boolean; billNeedsReview: boolean }>(
+      `/businesses/${businessId}/bookings/${bookingId}`,
+      { method: 'PATCH', body },
+    ),
 
   /**
    * Cancels one booking, which frees its nights.

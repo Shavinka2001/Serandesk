@@ -706,7 +706,7 @@ export function Toast({
 }: {
   toast: ToastMessage | null;
   onDone: () => void;
-  /** Above the chosen-nights bar, which holds the bottom of the screen. */
+  /** Above the bar for chosen nights or a moved stay, at the bottom. */
   raised?: boolean;
 }) {
   useEffect(() => {
@@ -719,7 +719,7 @@ export function Toast({
     <div
       aria-live="polite"
       className={`pointer-events-none fixed inset-x-3 z-50 flex justify-center pb-[env(safe-area-inset-bottom)] ${
-        raised ? "bottom-52 sm:bottom-28" : "bottom-3"
+        raised ? "bottom-60 sm:bottom-36" : "bottom-3"
       }`}
     >
       {toast && (

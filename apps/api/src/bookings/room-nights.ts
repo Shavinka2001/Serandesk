@@ -63,12 +63,16 @@ export async function blockOverlapping(
     : null;
 }
 
-/** The confirmed stays holding any night of `[start, end)` in the room. */
+/**
+ * The confirmed stays holding any night of `[start, end)` in the room,
+ * leaving out `exceptBookingId` (a stay being moved is not in its own way).
+ */
 export async function staysOverlapping(
   tx: Tx,
   roomId: string,
   start: IsoDate,
   end: IsoDate,
+  exceptBookingId?: string,
 ): Promise<{ guestName: string; arrival: IsoDate; departure: IsoDate }[]> {
   const stays = await tx.booking.findMany({
     where: {
@@ -76,6 +80,7 @@ export async function staysOverlapping(
       status: BookingStatus.CONFIRMED,
       arrivalDate: { lt: toDateColumn(end) },
       departureDate: { gt: toDateColumn(start) },
+      ...(exceptBookingId ? { id: { not: exceptBookingId } } : {}),
     },
     orderBy: { arrivalDate: 'asc' },
     select: { guestName: true, arrivalDate: true, departureDate: true },

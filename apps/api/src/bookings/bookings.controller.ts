@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   Param,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -20,7 +21,7 @@ import {
 } from '../common/validate.js';
 import { BusinessPolicy } from '../policies/business.policy.js';
 import { normalizePhone, PHONE_HINT } from '../common/phone.js';
-import { BookingsService, CALENDAR_MAX_DAYS } from './bookings.service.js';
+import { BookingsService, CALENDAR_MAX_DAYS, type StayChange } from './bookings.service.js';
 import { fieldError } from './messages.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 
@@ -152,12 +153,18 @@ export class BookingsController {
     @Param('businessId') businessIdParam: string,
     @Query('arrival') arrivalParam: string,
     @Query('departure') departureParam: string,
+    @Query('excludeBooking') excludeParam?: string,
   ) {
     const businessId = requireUuid(businessIdParam, 'businessId');
     const arrival = requireIsoDate(arrivalParam, 'arrival');
     const departure = requireIsoDate(departureParam, 'departure');
+    // A stay being moved asks which rooms are free leaving itself out.
+    const exclude =
+      excludeParam === undefined || excludeParam === ''
+        ? null
+        : requireUuid(excludeParam, 'excludeBooking');
 
-    return this.bookings.availability(businessId, arrival, departure);
+    return this.bookings.availability(businessId, arrival, departure, exclude);
   }
 
   /**
@@ -209,6 +216,47 @@ export class BookingsController {
       guestPhone: optionalPhone((body as Record<string, unknown> | null)?.guestPhone),
       requestKey: requireUuidField(body, 'requestKey'),
     });
+  }
+
+  /**
+   * Changes a stay: any of `roomId`, `arrival`, `departure`, `guestName`.
+   *
+   * Owner and Reception may both. What is left out stays as it is; sending
+   * what the stay already is answers `changed: false`. A clash with another
+   * stay or a room block, a checked-in guest's arrival, a final bill, a
+   * channel's stay and a checked-out stay are each a 409 with a sentence.
+   * `billNeedsReview` says the nights changed under a room charge that was
+   * entered for the old stay.
+   */
+  @Can(BusinessPolicy, 'changeBooking', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Patch(':bookingId')
+  async change(
+    @Param('businessId') businessIdParam: string,
+    @Param('bookingId') bookingIdParam: string,
+    @Body() body: unknown,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+    const bookingId = requireUuid(bookingIdParam, 'bookingId');
+    const fields = (body ?? {}) as Record<string, unknown>;
+    const has = (field: string) => fields[field] !== undefined && fields[field] !== null;
+
+    const change: StayChange = {};
+    if (has('roomId')) change.roomId = requireUuidField(body, 'roomId');
+    if (has('arrival')) change.arrival = requireIsoDate(fields.arrival, 'arrival');
+    if (has('departure')) change.departure = requireIsoDate(fields.departure, 'departure');
+    if (has('guestName')) {
+      change.guestName = requireString(body, 'guestName', { min: 1, max: 80 });
+    }
+    if (Object.keys(change).length === 0) {
+      throw new BadRequestException(
+        'body: send at least one of roomId, arrival, departure, guestName',
+      );
+    }
+
+    return this.bookings.change(actor, businessId, bookingId, change);
   }
 
   /**

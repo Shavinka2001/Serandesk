@@ -5,6 +5,8 @@ import { CheckInSheet } from '../check-in-sheet';
 import { CheckOutSheet } from '../check-out-sheet';
 import { WhatsAppSheet } from '../whatsapp-sheet';
 import { BillSheet } from '../bill-sheet';
+import { EditStaySheet } from '../edit-stay-sheet';
+import { stayChanges } from '@/lib/calendar';
 import { WhatsAppIcon } from '../../../components/sheet';
 import { errorsFrom } from '@/lib/check-in';
 import { formatPhone, normalizePhone, PHONE_HINT } from '@/lib/whatsapp';
@@ -968,6 +970,12 @@ function BookingsScreen() {
             if (next.kind === 'ready') setState(next);
           }}
           onCheckedIn={applyBooking}
+          onChanged={async (message) => {
+            setSaved(message);
+            // The new dates may put the stay in another group: read again.
+            const next = await load();
+            if (next.kind === 'ready') setState(next);
+          }}
           onMessage={openMessaging}
           onBill={setBilling}
         />
@@ -1032,6 +1040,7 @@ function BookingList({
   mayCancel,
   onCancelled,
   onCheckedIn,
+  onChanged,
   onMessage,
   onBill,
 }: {
@@ -1041,6 +1050,7 @@ function BookingList({
   mayCancel: boolean;
   onCancelled: (message: string) => Promise<void>;
   onCheckedIn: (booking: Booking) => void;
+  onChanged: (message: string) => Promise<void>;
   onMessage: (booking: Booking, kind?: MessageKind) => void;
   onBill: (booking: Booking) => void;
 }) {
@@ -1051,6 +1061,10 @@ function BookingList({
   /** The stay whose check-out sheet is open, if any. */
   const [checkingOut, setCheckingOut] = useState<Booking | null>(null);
   const closeCheckOut = useCallback(() => setCheckingOut(null), []);
+
+  /** The stay whose dates or room are being changed, if any. */
+  const [editing, setEditing] = useState<Booking | null>(null);
+  const closeEditing = useCallback(() => setEditing(null), []);
 
   /** The stay whose cancellation is being confirmed, if any. */
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -1146,6 +1160,14 @@ function BookingList({
                         },
                       ]
                     : []),
+                ...(mayCancel && stayChanges(booking, today) !== null
+                  ? [
+                      {
+                        label: 'Change dates or room',
+                        onSelect: () => setEditing(booking),
+                      },
+                    ]
+                  : []),
                 ...(mayCancel && !booking.imported && !checkedIn
                   ? [
                       {
@@ -1318,6 +1340,25 @@ function BookingList({
           booking={checkingIn}
           onClose={closeCheckIn}
           onSaved={onCheckedIn}
+        />
+      )}
+
+      {editing && (
+        <EditStaySheet
+          businessId={businessId}
+          booking={editing}
+          today={today}
+          onClose={closeEditing}
+          onSaved={(next, billNeedsReview) => {
+            setEditing(null);
+            void onChanged(
+              `${next.guestName}'s stay is now in ${next.roomName}, ` +
+                `${formatStayDate(next.arrival)} to ${formatStayDate(next.departure)}.` +
+                (billNeedsReview
+                  ? ' The nights changed, so check the room charge on the bill.'
+                  : ''),
+            );
+          }}
         />
       )}
 

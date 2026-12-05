@@ -18,6 +18,7 @@ export type AuditAction =
   | 'room.created'
   | 'booking.created'
   | 'booking.cancelled'
+  | 'booking.changed'
   | 'booking.imported'
   | 'booking.rescheduled'
   | 'booking.checked_in'

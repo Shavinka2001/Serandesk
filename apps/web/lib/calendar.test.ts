@@ -11,6 +11,10 @@ import {
   isIsoDate,
   longestFrom,
   newBookingHref,
+  planClash,
+  planDrag,
+  samePlan,
+  stayChanges,
   nightsInView,
   occupancy,
   percent,
@@ -294,5 +298,124 @@ describe("room blocks", () => {
     expect(
       blockFormProblems({ ...good, note: "x".repeat(121) }, today).note,
     ).toMatch(/120/);
+  });
+});
+
+describe("changing a stay on the calendar", () => {
+  const today = "2027-03-10";
+  const stay = {
+    id: "s",
+    roomId: "a",
+    arrival: "2027-03-12",
+    departure: "2027-03-15",
+    checkedInAt: null,
+    checkedOutAt: null,
+    imported: false,
+  };
+  const inHouse = {
+    ...stay,
+    arrival: "2027-03-09",
+    departure: "2027-03-12",
+    checkedInAt: "x",
+  };
+
+  it("says what may change, as the API does", () => {
+    expect(stayChanges(stay, today)).toEqual({
+      dates: true,
+      start: true,
+      end: true,
+      room: true,
+    });
+    expect(stayChanges(inHouse, today)).toEqual({
+      dates: false,
+      start: false,
+      end: true,
+      room: true,
+    });
+    expect(stayChanges({ ...stay, imported: true }, today)).toBeNull();
+    expect(stayChanges({ ...inHouse, checkedOutAt: "y" }, today)).toBeNull();
+    expect(
+      stayChanges(
+        { ...stay, arrival: "2027-03-05", departure: "2027-03-10" },
+        today,
+      ),
+    ).toBeNull();
+  });
+
+  it("moves a whole stay, keeping its nights and never into the past", () => {
+    expect(planDrag(stay, "move", 2, "b", today)).toEqual({
+      roomId: "b",
+      arrival: "2027-03-14",
+      departure: "2027-03-17",
+    });
+    expect(planDrag(stay, "move", -5, "a", today)).toEqual({
+      roomId: "a",
+      arrival: "2027-03-10",
+      departure: "2027-03-13",
+    });
+    // A checked-in guest changes room only.
+    expect(planDrag(inHouse, "move", 3, "b", today)).toEqual({
+      roomId: "b",
+      arrival: "2027-03-09",
+      departure: "2027-03-12",
+    });
+  });
+
+  it("stretches either end, keeping at least one night", () => {
+    expect(planDrag(stay, "end", 2, "b", today)).toEqual({
+      roomId: "a",
+      arrival: "2027-03-12",
+      departure: "2027-03-17",
+    });
+    expect(planDrag(stay, "end", -9, "a", today).departure).toBe("2027-03-13");
+    expect(planDrag(stay, "start", -1, "a", today).arrival).toBe("2027-03-11");
+    expect(planDrag(stay, "start", -9, "a", today).arrival).toBe(today);
+    expect(planDrag(stay, "start", 9, "a", today).arrival).toBe("2027-03-14");
+    // In house: may leave this morning, not before; the start stays.
+    expect(planDrag(inHouse, "end", -5, "a", today).departure).toBe(today);
+    expect(planDrag(inHouse, "start", -1, "a", today).arrival).toBe(
+      "2027-03-09",
+    );
+  });
+
+  it("names what is in the way of a plan", () => {
+    const bookings = [
+      { ...stay, guestName: "Self" },
+      {
+        id: "o",
+        roomId: "b",
+        arrival: "2027-03-15",
+        departure: "2027-03-18",
+        guestName: "Emma",
+      },
+    ];
+    const blocks = [
+      {
+        roomId: "c",
+        start: "2027-03-12",
+        end: "2027-03-13",
+        reason: "MAINTENANCE" as const,
+        note: null,
+      },
+    ];
+    const plan = (roomId: string, arrival: string, departure: string) => ({
+      roomId,
+      arrival,
+      departure,
+    });
+
+    expect(
+      planClash(plan("a", "2027-03-13", "2027-03-16"), "s", bookings, blocks),
+    ).toBeNull();
+    expect(
+      planClash(plan("b", "2027-03-14", "2027-03-16"), "s", bookings, blocks),
+    ).toBe("Emma");
+    expect(
+      planClash(plan("b", "2027-03-12", "2027-03-15"), "s", bookings, blocks),
+    ).toBeNull();
+    expect(
+      planClash(plan("c", "2027-03-12", "2027-03-14"), "s", bookings, blocks),
+    ).toBe("a block (Maintenance)");
+    expect(samePlan(stay, plan("a", "2027-03-12", "2027-03-15"))).toBe(true);
   });
 });

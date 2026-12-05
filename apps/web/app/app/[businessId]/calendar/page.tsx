@@ -13,15 +13,18 @@ import { BillSheet } from "../bill-sheet";
 import { CheckInSheet } from "../check-in-sheet";
 import { CheckOutSheet } from "../check-out-sheet";
 import { WhatsAppSheet } from "../whatsapp-sheet";
+import { EditStaySheet } from "../edit-stay-sheet";
 import { Sheet, WhatsAppIcon } from "../../../components/sheet";
 import {
   BlockDetailSheet,
   BlockSheet,
   SelectionBar,
+  stayRange,
   Toast,
   WrenchIcon,
   type ToastMessage,
 } from "./blocks";
+import { MoveBar, StayShadow } from "./moves";
 import {
   ButtonLink,
   EmptyState,
@@ -59,13 +62,19 @@ import {
   occupancy,
   percent,
   placeBar,
+  planClash,
+  planDrag,
   rangeLabel,
+  samePlan,
   STATE_LABEL,
   startFor,
+  stayChanges,
   stayState,
   stretchSelection,
   todayInZone,
   VIEW_LENGTHS,
+  type DragMode,
+  type StayPlan,
   type StayState,
   type ViewLength,
 } from "@/lib/calendar";
@@ -127,7 +136,10 @@ type ViewState =
 
 /** The sheet open over the calendar, and the stay it is about. */
 type OpenSheet =
-  | { sheet: "stay" | "check-in" | "check-out" | "bill"; booking: Booking }
+  | {
+      sheet: "stay" | "check-in" | "check-out" | "bill" | "edit";
+      booking: Booking;
+    }
   | { sheet: "whatsapp"; booking: Booking; kind?: MessageKind };
 
 /** Where the view length is remembered between visits, per browser. */
@@ -152,6 +164,20 @@ function asViewLength(days: number): ViewLength {
   return (VIEW_LENGTHS as readonly number[]).includes(days)
     ? (days as ViewLength)
     : 14;
+}
+
+/** What to send to take a stay from `from` to `to`: only what differs. */
+function changesBetween(
+  from: StayPlan & { guestName?: string },
+  to: StayPlan & { guestName?: string },
+) {
+  const body: Parameters<typeof api.changeBooking>[2] = {};
+  if (to.roomId !== from.roomId) body.roomId = to.roomId;
+  if (to.arrival !== from.arrival) body.arrival = to.arrival;
+  if (to.departure !== from.departure) body.departure = to.departure;
+  if (to.guestName !== undefined && to.guestName !== from.guestName)
+    body.guestName = to.guestName;
+  return body;
 }
 
 export default function CalendarPage() {
@@ -184,6 +210,14 @@ export default function CalendarPage() {
   /** The block whose sheet is open. */
   const [openBlock, setOpenBlock] = useState<RoomBlock | null>(null);
   const closeBlock = useCallback(() => setOpenBlock(null), []);
+
+  /** A stay dragged to a new place, waiting for a yes. */
+  const [proposal, setProposal] = useState<{
+    booking: Booking;
+    plan: StayPlan;
+  } | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [moveFailure, setMoveFailure] = useState<string | null>(null);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const clearToast = useCallback(() => setToast(null), []);
@@ -401,16 +435,86 @@ export default function CalendarPage() {
     [reread, say],
   );
 
-  // Escape lets go of chosen nights, unless a sheet is open: Escape is its.
+  /** A stay changed: said, with a way to put it back as it was. */
+  const stayChanged = useCallback(
+    (before: Booking, after: Booking, billNeedsReview: boolean) => {
+      const where =
+        after.roomId !== before.roomId ? `${after.roomName}, ` : "";
+      say(
+        `${after.guestName}: ${where}${stayRange(after.arrival, after.departure)}.` +
+          (billNeedsReview
+            ? " The nights changed, so check the room charge on the bill."
+            : ""),
+        {
+          label: "Undo",
+          run: () => {
+            void api
+              .changeBooking(businessId, after.id, changesBetween(after, before))
+              .then((result) => {
+                if (result.ok) {
+                  applyBooking(result.data.booking);
+                  say(`${before.guestName}’s stay is back as it was.`);
+                  return;
+                }
+                say(friendly(result as ApiFailure, "change-booking"));
+                reread();
+              });
+          },
+        },
+      );
+    },
+    [applyBooking, businessId, reread, say],
+  );
+
+  const propose = useCallback((booking: Booking, plan: StayPlan) => {
+    setChosen(null);
+    setMoveFailure(null);
+    setProposal({ booking, plan });
+  }, []);
+
+  const cancelMove = useCallback(() => {
+    setProposal(null);
+    setMoveFailure(null);
+  }, []);
+
+  async function confirmMove() {
+    if (!proposal || moving) return;
+    const { booking, plan } = proposal;
+    setMoving(true);
+    setMoveFailure(null);
+    const result = await api.changeBooking(
+      businessId,
+      booking.id,
+      changesBetween(booking, plan),
+    );
+    setMoving(false);
+    if (result.ok) {
+      setProposal(null);
+      applyBooking(result.data.booking);
+      stayChanged(booking, result.data.booking, result.data.billNeedsReview);
+      return;
+    }
+    // Someone else got there first, most likely: show what is there now.
+    setMoveFailure(friendly(result as ApiFailure, "change-booking"));
+    reread();
+  }
+
+  // Escape lets go of chosen nights or a dragged stay, unless a sheet is
+  // open: Escape is the sheet's then.
   const sheetOpen = open !== null || blockForm !== null || openBlock !== null;
   useEffect(() => {
-    if (!chosen || sheetOpen) return;
+    if ((!chosen && !proposal) || sheetOpen) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setChosen(null);
+      if (event.key !== "Escape") return;
+      setChosen(null);
+      if (!moving) {
+        setProposal(null);
+        setMoveFailure(null);
+      }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [chosen, sheetOpen]);
+  }, [chosen, proposal, moving, sheetOpen]);
 
   const today =
     view.kind === "ready" ? view.data.today : todayInZone(business.timezone);
@@ -443,7 +547,7 @@ export default function CalendarPage() {
         meta={rangeText}
         hint={
           mayBook
-            ? "Every room, day by day. Press a stay to work on it. Press or drag across free nights to book or block them."
+            ? "Every room, day by day. Press a stay to work on it, or drag it to move it. Press or drag across free nights to book or block them."
             : "Every room, day by day. Press a stay to see it."
         }
         action={
@@ -538,13 +642,23 @@ export default function CalendarPage() {
                 mayBook={mayBook}
                 refreshing={view.refreshing}
                 chosen={chosen}
-                onChoose={setChosen}
-                onOpen={(booking) => setOpen({ sheet: "stay", booking })}
+                onChoose={(next) => {
+                  cancelMove();
+                  setChosen(next);
+                }}
+                onOpen={(booking) => {
+                  cancelMove();
+                  setOpen({ sheet: "stay", booking });
+                }}
                 onOpenBlock={setOpenBlock}
+                proposal={proposal}
+                onPropose={propose}
               />
               <Legend mayBook={mayBook} />
-              {/* Room for the chosen-nights bar, so it never covers the last row. */}
-              {chosen && <div aria-hidden="true" className="h-36 sm:h-20" />}
+              {/* Room for the bar at the bottom, so it never covers the last row. */}
+              {(chosen || proposal) && (
+                <div aria-hidden="true" className="h-36 sm:h-24" />
+              )}
             </>
           )}
         </>
@@ -558,6 +672,27 @@ export default function CalendarPage() {
           onChange={setChosen}
           onBlock={(roomId, start, end) => setBlockForm({ roomId, start, end })}
           onClear={() => setChosen(null)}
+        />
+      )}
+
+      {view.kind === "ready" && proposal && !sheetOpen && (
+        <MoveBar
+          booking={proposal.booking}
+          plan={proposal.plan}
+          roomName={
+            view.data.rooms.find((room) => room.id === proposal.plan.roomId)
+              ?.name ?? proposal.booking.roomName
+          }
+          clash={planClash(
+            proposal.plan,
+            proposal.booking.id,
+            view.data.bookings,
+            view.data.blocks,
+          )}
+          saving={moving}
+          failure={moveFailure}
+          onConfirm={() => void confirmMove()}
+          onCancel={cancelMove}
         />
       )}
 
@@ -586,7 +721,11 @@ export default function CalendarPage() {
       <Toast
         toast={toast}
         onDone={clearToast}
-        raised={view.kind === "ready" && chosen !== null && !sheetOpen}
+        raised={
+          view.kind === "ready" &&
+          (chosen !== null || proposal !== null) &&
+          !sheetOpen
+        }
       />
 
       {open?.sheet === "stay" && (
@@ -595,6 +734,7 @@ export default function CalendarPage() {
           booking={open.booking}
           today={today}
           mayCancel={mayBook}
+          mayChange={mayBook}
           onClose={close}
           onAction={(sheet) =>
             setOpen({ sheet, booking: open.booking } as OpenSheet)
@@ -602,6 +742,21 @@ export default function CalendarPage() {
           onCancelled={() => {
             setOpen(null);
             void read(windowRef.current.from, windowRef.current.length);
+          }}
+        />
+      )}
+
+      {open?.sheet === "edit" && (
+        <EditStaySheet
+          businessId={businessId}
+          booking={open.booking}
+          today={today}
+          onClose={() => setOpen({ sheet: "stay", booking: open.booking })}
+          onSaved={(after, billNeedsReview) => {
+            const before = open.booking;
+            applyBooking(after);
+            setOpen({ sheet: "stay", booking: after });
+            stayChanged(before, after, billNeedsReview);
           }}
         />
       )}
@@ -913,6 +1068,8 @@ function Timeline({
   onChoose,
   onOpen,
   onOpenBlock,
+  proposal,
+  onPropose,
 }: {
   data: CalendarData;
   mayBook: boolean;
@@ -921,6 +1078,9 @@ function Timeline({
   onChoose: (chosen: Chosen) => void;
   onOpen: (booking: Booking) => void;
   onOpenBlock: (block: RoomBlock) => void;
+  /** A stay dropped somewhere new, waiting for a yes: its shadow is drawn. */
+  proposal: { booking: Booking; plan: StayPlan } | null;
+  onPropose: (booking: Booking, plan: StayPlan) => void;
 }) {
   const days = useMemo(
     () => daysOf(data.from, data.days),
@@ -1004,6 +1164,105 @@ function Timeline({
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
   }
+
+  /**
+   * A stay being dragged: its body moves it (to another day, another room),
+   * its ends change its arrival or departure. Mouse and pen only, like the
+   * free nights; the stay's own sheet does the same from a phone or keyboard.
+   * Nothing is saved on the drop - the page asks first.
+   */
+  const [moveDraft, setMoveDraft] = useState<{
+    booking: Booking;
+    plan: StayPlan;
+  } | null>(null);
+  /** The click that ends a stay's drag must not open its sheet. */
+  const stayDragged = useRef(false);
+
+  function startStayDrag(
+    event: React.PointerEvent<HTMLButtonElement>,
+    booking: Booking,
+    mode: DragMode,
+  ) {
+    if (event.pointerType === "touch" || event.button !== 0) return;
+    const row = event.currentTarget.closest<HTMLElement>("[data-row-room]");
+    if (!row) return;
+    const dayWidth = row.getBoundingClientRect().width / data.days;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const original: StayPlan = {
+      roomId: booking.roomId,
+      arrival: booking.arrival,
+      departure: booking.departure,
+    };
+    let plan = original;
+    let dragging = false;
+    let moveDraftShown = false;
+    const previousCursor = document.body.style.cursor;
+
+    function onMove(move: PointerEvent) {
+      const dx = move.clientX - startX;
+      const dy = move.clientY - startY;
+      // A press that wobbles a pixel or two is still a press.
+      if (!dragging && Math.hypot(dx, dy) < 6) return;
+      if (!dragging) {
+        dragging = true;
+        document.body.style.cursor = mode === "move" ? "grabbing" : "ew-resize";
+      }
+      let roomId = booking.roomId;
+      if (mode === "move") {
+        const over = document
+          .elementFromPoint(move.clientX, move.clientY)
+          ?.closest<HTMLElement>("[data-row-room]");
+        if (over?.dataset.rowRoom) roomId = over.dataset.rowRoom;
+      }
+      const next = planDrag(
+        booking,
+        mode,
+        Math.round(dx / dayWidth),
+        roomId,
+        data.today,
+      );
+      if (!samePlan(next, plan) || !moveDraftShown) {
+        plan = next;
+        moveDraftShown = true;
+        setMoveDraft({ booking, plan });
+      }
+    }
+    function finish(save: boolean) {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey);
+      document.body.style.cursor = previousCursor;
+      setMoveDraft(null);
+      if (!dragging) return;
+      // The click that follows this pointerup, if any, is the drag's.
+      stayDragged.current = true;
+      window.setTimeout(() => {
+        stayDragged.current = false;
+      }, 0);
+      if (save && !samePlan(original, plan)) onPropose(booking, plan);
+    }
+    function onUp() {
+      finish(true);
+    }
+    function onCancel() {
+      finish(false);
+    }
+    function onKey(key: KeyboardEvent) {
+      if (key.key === "Escape") finish(false);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey);
+  }
+
+  /** The shadow to draw: the stay in hand, else the one waiting for a yes. */
+  const shadow = moveDraft ?? proposal;
+  const shadowClash = shadow
+    ? planClash(shadow.plan, shadow.booking.id, data.bookings, data.blocks)
+    : null;
 
   // A week fits a phone without scrolling; a fortnight or a month scrolls
   // sideways rather than squeezing its columns past reading.
@@ -1125,6 +1384,7 @@ function Timeline({
                 </div>
 
                 <div
+                  data-row-room={room.id}
                   className={`relative h-16 sm:h-20 lg:h-[5.5rem] ${last ? "" : "border-b border-sand-deep/60"}`}
                   style={{ gridColumn: `span ${data.days}` }}
                 >
@@ -1208,9 +1468,36 @@ function Timeline({
                       from={data.from}
                       length={data.days}
                       today={data.today}
-                      onOpen={onOpen}
+                      lifted={shadow?.booking.id === booking.id}
+                      onOpen={(stay) => {
+                        if (!stayDragged.current) onOpen(stay);
+                      }}
+                      onDragStart={mayBook ? startStayDrag : undefined}
                     />
                   ))}
+
+                  {/* Where the stay in hand would land. */}
+                  {shadow?.plan.roomId === room.id &&
+                    (() => {
+                      const place = placeBar(shadow.plan, data.from, data.days);
+                      if (!place) return null;
+                      const nights = daysBetween(
+                        shadow.plan.arrival,
+                        shadow.plan.departure,
+                      );
+                      return (
+                        <StayShadow
+                          left={place.left}
+                          width={place.width}
+                          clash={shadowClash !== null}
+                          label={
+                            shadowClash
+                              ? `Clashes with ${shadowClash}`
+                              : `${stayRange(shadow.plan.arrival, shadow.plan.departure)} · ${nights} ${nights === 1 ? "night" : "nights"}`
+                          }
+                        />
+                      );
+                    })()}
                 </div>
               </div>
             );
@@ -1370,16 +1657,31 @@ function StayBar({
   from,
   length,
   today,
+  lifted,
   onOpen,
+  onDragStart,
 }: {
   booking: Booking;
   from: string;
   length: number;
   today: string;
+  /** Being dragged, or waiting for a yes to move: drawn faintly. */
+  lifted: boolean;
   onOpen: (booking: Booking) => void;
+  /** Given when the stay may be changed by the person looking. */
+  onDragStart?: (
+    event: React.PointerEvent<HTMLButtonElement>,
+    booking: Booking,
+    mode: DragMode,
+  ) => void;
 }) {
   const placement = placeBar(booking, from, length);
   if (!placement) return null;
+
+  const rules = onDragStart ? stayChanges(booking, today) : null;
+  const movable = rules !== null && (rules.dates || rules.room);
+  const startHandle = rules?.start === true && !placement.clippedStart;
+  const endHandle = rules?.end === true && !placement.clippedEnd;
 
   const state = stayState(booking, today);
   const direct = booking.source === "DIRECT";
@@ -1392,20 +1694,35 @@ function StayBar({
   return (
     <button
       type="button"
+      data-stay={booking.id}
       onClick={() => onOpen(booking)}
+      onPointerDown={(event) => {
+        if (!onDragStart || !rules) return;
+        const edge = (event.target as HTMLElement).closest<HTMLElement>(
+          "[data-edge]",
+        )?.dataset.edge as DragMode | undefined;
+        if (edge) onDragStart(event, booking, edge);
+        else if (movable) onDragStart(event, booking, "move");
+      }}
       aria-label={label}
-      title={label}
+      title={
+        movable
+          ? `${label}. Drag to move${startHandle || endHandle ? ", or drag an end to change the dates" : ""}.`
+          : label
+      }
       style={{
         left: `calc(${placement.left * 100}% + 2px)`,
         width: `calc(${placement.width * 100}% - 4px)`,
       }}
-      className={`absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border px-2 text-left text-xs font-semibold shadow-sm sm:top-3 sm:bottom-3 sm:px-2.5 sm:text-sm transition-[transform,box-shadow] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${barClass(
+      className={`group/stay absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border px-2 text-left text-xs font-semibold shadow-sm sm:top-3 sm:bottom-3 sm:px-2.5 sm:text-sm transition-[transform,box-shadow,opacity] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${barClass(
         state,
         direct,
       )} ${placement.clippedStart ? "rounded-l-none border-l-0" : "rounded-l-lg"} ${
         placement.clippedEnd ? "rounded-r-none border-r-0" : "rounded-r-lg"
-      }`}
+      } ${movable ? "cursor-grab active:cursor-grabbing" : ""} ${lifted ? "pointer-events-none opacity-40" : ""}`}
     >
+      {startHandle && <DragEdge side="start" />}
+      {endHandle && <DragEdge side="end" />}
       {placement.clippedStart && <span aria-hidden="true">‹</span>}
       {state === "in-house" && (
         <svg
@@ -1434,6 +1751,21 @@ function StayBar({
         </span>
       )}
     </button>
+  );
+}
+
+/** A grip on a stay's end: drag it to change that date. Mouse only. */
+function DragEdge({ side }: { side: "start" | "end" }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-edge={side}
+      className={`absolute inset-y-0 z-10 flex w-2.5 cursor-ew-resize items-center justify-center pointer-coarse:hidden ${
+        side === "start" ? "left-0" : "right-0"
+      }`}
+    >
+      <span className="h-1/2 w-[3px] rounded-full bg-current opacity-0 transition-opacity group-hover/stay:opacity-40" />
+    </span>
   );
 }
 
@@ -1511,13 +1843,14 @@ function Legend({ mayBook }: { mayBook: boolean }) {
 // One stay
 // ---------------------------------------------------------------------------
 
-type StayAction = "check-in" | "check-out" | "bill" | "whatsapp";
+type StayAction = "check-in" | "check-out" | "bill" | "whatsapp" | "edit";
 
 function StaySheet({
   businessId,
   booking,
   today,
   mayCancel,
+  mayChange,
   onClose,
   onAction,
   onCancelled,
@@ -1526,6 +1859,7 @@ function StaySheet({
   booking: Booking;
   today: string;
   mayCancel: boolean;
+  mayChange: boolean;
   onClose: () => void;
   onAction: (action: StayAction) => void;
   onCancelled: () => void;
@@ -1539,6 +1873,7 @@ function StaySheet({
   const mayCheckIn =
     !checkedIn && booking.arrival <= today && booking.departure > today;
   const cancellable = mayCancel && !booking.imported && !checkedIn;
+  const changeable = mayChange && stayChanges(booking, today) !== null;
 
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -1650,6 +1985,12 @@ function StaySheet({
               Guest details
             </ActionRow>
           )}
+          {changeable && (
+            <ActionRow onClick={() => onAction("edit")}>
+              <CalendarEditIcon />
+              Change dates or room
+            </ActionRow>
+          )}
           <ActionRow onClick={() => onAction("bill")}>Bill</ActionRow>
           <ActionRow onClick={() => onAction("whatsapp")}>
             <WhatsAppIcon className="size-4 text-[#1f8f4e]" />
@@ -1714,6 +2055,24 @@ function StaySheet({
         )}
       </div>
     </Sheet>
+  );
+}
+
+function CalendarEditIcon() {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      aria-hidden="true"
+      className="size-4 text-lagoon"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="3" y="4.5" width="14" height="12" rx="2" />
+      <path d="M3 8.5h14M7 3v3M13 3v3M8 12.5h4M10.5 10.5l2 2-2 2" />
+    </svg>
   );
 }
 
