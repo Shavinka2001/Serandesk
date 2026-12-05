@@ -1007,9 +1007,9 @@ function Timeline({
 
   // A week fits a phone without scrolling; a fortnight or a month scrolls
   // sideways rather than squeezing its columns past reading.
-  const minCell = data.days > 14 ? 2.75 : data.days > 7 ? 3.25 : 2.25;
+  const minCell = data.days > 14 ? 2.75 : data.days > 7 ? 3.5 : 2.25;
   const gridStyle = {
-    "--room-col": "clamp(5.5rem, 22vw, 10.5rem)",
+    "--room-col": "clamp(5.5rem, 22vw, 13rem)",
     gridTemplateColumns: `var(--room-col) repeat(${data.days}, minmax(${minCell}rem, 1fr))`,
     minWidth: `calc(var(--room-col) + ${data.days * minCell}rem)`,
   } as CSSProperties;
@@ -1052,7 +1052,7 @@ function Timeline({
       >
         <div className="grid select-none" style={gridStyle}>
           {/* Header row */}
-          <div className="sticky left-0 z-20 flex items-end border-b border-sand-deep bg-porcelain px-3 pb-2 text-[0.6875rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
+          <div className="sticky left-0 z-20 flex items-end border-b border-sand-deep bg-porcelain px-3 pb-2.5 text-[0.6875rem] sm:px-4 font-semibold tracking-[0.12em] text-ink-soft uppercase">
             Room
           </div>
           {headings.map((heading, index) => {
@@ -1061,18 +1061,18 @@ function Timeline({
             return (
               <div
                 key={heading.date}
-                className={`flex flex-col items-center justify-end border-b border-l border-sand-deep/60 px-0.5 pt-2 pb-1.5 ${columnClass(index)}`}
+                className={`flex flex-col items-center justify-end border-b border-l border-sand-deep/60 px-0.5 pt-2.5 pb-2 ${columnClass(index)}`}
               >
                 <span className="h-4 text-[0.625rem] font-semibold tracking-[0.1em] text-lagoon uppercase">
                   {heading.month ?? ""}
                 </span>
                 <span
-                  className={`text-[0.6875rem] font-medium ${past ? "text-ink-soft/60" : "text-ink-soft"}`}
+                  className={`text-[0.6875rem] font-medium sm:text-xs ${past ? "text-ink-soft/60" : "text-ink-soft"}`}
                 >
                   {heading.weekday}
                 </span>
                 <span
-                  className={`mt-0.5 inline-flex size-7 items-center justify-center rounded-full text-sm font-semibold tabular-nums ${
+                  className={`mt-1 inline-flex size-7 items-center justify-center rounded-full text-sm font-semibold tabular-nums sm:size-8 sm:text-base ${
                     isToday
                       ? "bg-lagoon text-porcelain"
                       : past
@@ -1112,12 +1112,12 @@ function Timeline({
                 className="contents"
               >
                 <div
-                  className={`sticky left-0 z-20 flex items-center bg-porcelain px-2.5 shadow-[1px_0_0_var(--color-sand-deep)] sm:px-3 ${
+                  className={`sticky left-0 z-20 flex items-center bg-porcelain px-2.5 shadow-[1px_0_0_var(--color-sand-deep)] sm:px-4 ${
                     last ? "" : "border-b border-sand-deep/60"
                   }`}
                 >
                   <span
-                    className="line-clamp-2 text-xs leading-snug font-medium text-ink break-anywhere sm:text-sm"
+                    className="line-clamp-2 text-xs leading-snug font-medium text-ink break-anywhere sm:text-[0.9375rem]"
                     title={room.name}
                   >
                     {room.name}
@@ -1125,7 +1125,7 @@ function Timeline({
                 </div>
 
                 <div
-                  className={`relative h-16 ${last ? "" : "border-b border-sand-deep/60"}`}
+                  className={`relative h-16 sm:h-20 lg:h-[5.5rem] ${last ? "" : "border-b border-sand-deep/60"}`}
                   style={{ gridColumn: `span ${data.days}` }}
                 >
                   {/* The days behind the stays: free nights are bookable. */}
@@ -1299,13 +1299,19 @@ function BlockBar({
         left: `calc(${placement.left * 100}% + 2px)`,
         width: `calc(${placement.width * 100}% - 4px)`,
       }}
-      className={`absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border border-ink/25 bg-[repeating-linear-gradient(135deg,rgba(21,41,44,0.07)_0_6px,rgba(21,41,44,0.13)_6px_12px)] px-2 text-left text-xs font-semibold text-ink-soft shadow-sm transition-[transform,box-shadow] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${
+      className={`absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border border-ink/25 sm:top-3 sm:bottom-3 sm:px-2.5 sm:text-sm bg-[repeating-linear-gradient(135deg,rgba(21,41,44,0.07)_0_6px,rgba(21,41,44,0.13)_6px_12px)] px-2 text-left text-xs font-semibold text-ink-soft shadow-sm transition-[transform,box-shadow] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${
         placement.clippedStart ? "rounded-l-none border-l-0" : "rounded-l-lg"
       } ${placement.clippedEnd ? "rounded-r-none border-r-0" : "rounded-r-lg"}`}
     >
       {placement.clippedStart && <span aria-hidden="true">‹</span>}
       <WrenchIcon />
-      <span className="min-w-0 truncate">{blockTitle(block)}</span>
+      <span className="flex min-w-0 flex-col leading-tight">
+        <span className="truncate">{blockTitle(block)}</span>
+        <span className="hidden truncate text-xs font-normal opacity-80 sm:block">
+          {block.nights} {block.nights === 1 ? "night" : "nights"}
+          {block.note && ` · ${BLOCK_REASON_LABEL[block.reason]}`}
+        </span>
+      </span>
       {placement.clippedEnd && (
         <span aria-hidden="true" className="ml-auto pl-0.5">
           ›
@@ -1393,7 +1399,7 @@ function StayBar({
         left: `calc(${placement.left * 100}% + 2px)`,
         width: `calc(${placement.width * 100}% - 4px)`,
       }}
-      className={`absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border px-2 text-left text-xs font-semibold shadow-sm transition-[transform,box-shadow] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${barClass(
+      className={`absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border px-2 text-left text-xs font-semibold shadow-sm sm:top-3 sm:bottom-3 sm:px-2.5 sm:text-sm transition-[transform,box-shadow] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${barClass(
         state,
         direct,
       )} ${placement.clippedStart ? "rounded-l-none border-l-0" : "rounded-l-lg"} ${
@@ -1415,12 +1421,13 @@ function StayBar({
           <path d="M3.5 8.5l3 3 6-6.5" />
         </svg>
       )}
-      <span className="min-w-0 truncate">{booking.guestName}</span>
-      {!direct && (
-        <span className="hidden shrink-0 font-normal opacity-75 md:inline">
-          · {sourceLabel(booking.source)}
+      <span className="flex min-w-0 flex-col leading-tight">
+        <span className="truncate">{booking.guestName}</span>
+        <span className="hidden truncate text-xs font-normal opacity-75 sm:block">
+          {booking.nights} {booking.nights === 1 ? "night" : "nights"}
+          {!direct && ` · ${sourceLabel(booking.source)}`}
         </span>
-      )}
+      </span>
       {placement.clippedEnd && (
         <span aria-hidden="true" className="ml-auto pl-0.5">
           ›
@@ -1437,11 +1444,11 @@ function CalendarSkeleton({ length }: { length: number }) {
       aria-label="Loading the calendar…"
       className="overflow-hidden rounded-2xl border border-sand-deep/80 bg-porcelain"
     >
-      <div className="h-[4.25rem] border-b border-sand-deep bg-sand-soft/40" />
+      <div className="h-[4.25rem] border-b border-sand-deep bg-sand-soft/40 sm:h-[4.75rem]" />
       {[0, 1, 2].map((row) => (
         <div
           key={row}
-          className="flex h-16 items-center gap-3 border-b border-sand-deep/60 px-3 last:border-b-0"
+          className="flex h-16 items-center gap-3 border-b border-sand-deep/60 px-3 last:border-b-0 sm:h-20 lg:h-[5.5rem]"
         >
           <div className="h-3.5 w-20 animate-pulse rounded bg-sand-deep/70" />
           <div
