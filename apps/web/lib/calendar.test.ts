@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   addDays,
+  blockAsStay,
+  blockedFigures,
+  blockFormProblems,
+  blockTitle,
   daysOf,
   freeNights,
   headingFor,
   isIsoDate,
+  longestFrom,
   newBookingHref,
   nightsInView,
   occupancy,
@@ -13,6 +18,7 @@ import {
   rangeLabel,
   startFor,
   stayState,
+  stretchSelection,
   todayInZone,
 } from "./calendar";
 
@@ -185,5 +191,108 @@ describe("free nights", () => {
     expect(newBookingHref("biz", "room-1", "2027-03-31")).toBe(
       "/app/biz/bookings?new=1&arrival=2027-03-31&departure=2027-04-01&room=room-1",
     );
+  });
+});
+
+describe("choosing nights", () => {
+  // Columns 2, 3 and 6 are taken; 0 and 1 are past.
+  const free = new Set([2, 4, 5, 7, 8, 9]);
+
+  it("grows a drag from where it began, and stops at the first taken night", () => {
+    expect(stretchSelection(free, 4, 4)).toEqual({ first: 4, last: 4 });
+    expect(stretchSelection(free, 4, 5)).toEqual({ first: 4, last: 5 });
+    // Dragging across a stay never reaches the free nights beyond it.
+    expect(stretchSelection(free, 4, 9)).toEqual({ first: 4, last: 5 });
+    expect(stretchSelection(free, 5, 0)).toEqual({ first: 4, last: 5 });
+    expect(stretchSelection(free, 9, 7)).toEqual({ first: 7, last: 9 });
+  });
+
+  it("offers as many nights as are free, and more past the edge of the view", () => {
+    expect(longestFrom(free, 4, 10)).toBe(2);
+    expect(longestFrom(free, 3, 10)).toBe(0);
+    // 7, 8, 9 reach the last column: what lies beyond is checked on booking.
+    expect(longestFrom(free, 7, 10)).toBe(60);
+    expect(longestFrom(free, 7, 10, 5)).toBe(5);
+  });
+
+  it("books several nights at once", () => {
+    expect(newBookingHref("biz", "r", "2027-03-10", "2027-03-13")).toBe(
+      "/app/biz/bookings?new=1&arrival=2027-03-10&departure=2027-03-13&room=r",
+    );
+  });
+});
+
+describe("room blocks", () => {
+  const block = {
+    roomId: "a",
+    start: "2027-03-11",
+    end: "2027-03-14",
+    reason: "MAINTENANCE" as const,
+    note: null,
+  };
+
+  it("takes blocked nights off what is free", () => {
+    const free = freeNights(
+      ["a"],
+      [blockAsStay(block)],
+      "2027-03-10",
+      6,
+      "2027-03-10",
+    );
+    expect([...free.get("a")!]).toEqual([0, 4, 5]);
+  });
+
+  it("counts blocked room-nights and rooms off sale tonight", () => {
+    expect(blockedFigures([block], "2027-03-10", 7, "2027-03-12")).toEqual({
+      blockedNights: 3,
+      blockedTonight: 1,
+    });
+    expect(blockedFigures([block], "2027-03-10", 7, "2027-03-14")).toEqual({
+      blockedNights: 3,
+      blockedTonight: 0,
+    });
+    expect(
+      blockedFigures([block], "2027-04-01", 7, "2027-03-12").blockedTonight,
+    ).toBeNull();
+  });
+
+  it("names a block by its note, or else its reason", () => {
+    expect(blockTitle(block)).toBe("Maintenance");
+    expect(blockTitle({ ...block, note: "New roof" })).toBe("New roof");
+    expect(blockTitle({ reason: "OWNER_USE", note: null })).toBe("Owner’s use");
+  });
+
+  it("says what is wrong with the form, field by field", () => {
+    const good = {
+      roomId: "a",
+      start: "2027-03-11",
+      end: "2027-03-14",
+      reason: "MAINTENANCE" as const,
+      note: "",
+    };
+    const today = "2027-03-10";
+    expect(blockFormProblems(good, today)).toEqual({});
+    expect(
+      blockFormProblems({ ...good, start: today, end: "2027-03-11" }, today),
+    ).toEqual({});
+    expect(
+      blockFormProblems({ ...good, roomId: "" }, today).room,
+    ).toBeDefined();
+    expect(
+      blockFormProblems({ ...good, start: "2027-03-09" }, today).start,
+    ).toMatch(/passed/);
+    expect(
+      blockFormProblems({ ...good, end: "2027-03-11" }, today).end,
+    ).toMatch(/at least one day/);
+    expect(
+      blockFormProblems({ ...good, end: "2028-03-12" }, today).end,
+    ).toMatch(/366/);
+    expect(blockFormProblems({ ...good, end: "" }, today).end).toBeDefined();
+    expect(
+      blockFormProblems({ ...good, reason: "OTHER", note: "  " }, today).note,
+    ).toMatch(/Say what/);
+    expect(
+      blockFormProblems({ ...good, note: "x".repeat(121) }, today).note,
+    ).toMatch(/120/);
   });
 });

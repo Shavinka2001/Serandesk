@@ -58,6 +58,7 @@ model User {
   billsFinalized    Bill[]
   billLinesAdded    BillLine[]
   paymentsReceived  Payment[]
+  roomBlocksAdded   RoomBlock[]
 
   @@map("user")
 }
@@ -163,9 +164,10 @@ model Property {
   createdAt  DateTime     @default(now()) @map("created_at")
   updatedAt  DateTime     @updatedAt @map("updated_at")
 
-  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  rooms    Room[]
-  bookings Booking[]
+  business   Business    @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  rooms      Room[]
+  bookings   Booking[]
+  roomBlocks RoomBlock[]
 
   @@unique([businessId, slug])
   @@index([businessId])
@@ -201,6 +203,7 @@ model Room {
   property     Property      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
   bookings     Booking[]
   channelFeeds ChannelFeed[]
+  blocks       RoomBlock[]
 
   @@index([propertyId])
   @@map("room")
@@ -302,6 +305,59 @@ model Booking {
   @@map("booking")
 }
 
+/// Nights a room is taken off sale without a guest: a repair, the owner's own
+/// stay, anything else the desk names.
+///
+/// The same half-open pair of calendar dates as a booking: `[startDate,
+/// endDate)`, so a block from 10 to 13 December holds the nights of the 10th,
+/// 11th and 12th, and a guest may arrive on the 13th.
+///
+/// Rules held by the database:
+///   - `room_block_end_after_start`: at least one night;
+///   - `room_block_one_per_night`: two blocks never hold one night of one room
+///     (an exclusion constraint, like `booking_one_room_per_night`);
+///   - `room_block_note_*`: a note is trimmed, never blank, at most 120
+///     characters, and given whenever the reason is OTHER;
+///   - unique (property_id, request_key): one submission writes one block.
+///
+/// A block and a stay never share a night either. That rule spans two tables,
+/// which no constraint can hold, so every writer of either takes the room's
+/// row lock (`FOR NO KEY UPDATE`) and checks the other table inside the same
+/// transaction: two writers for one room are serialised, and the second sees
+/// what the first committed.
+model RoomBlock {
+  id              String          @id @default(uuid()) @db.Uuid
+  propertyId      String          @map("property_id") @db.Uuid
+  roomId          String          @map("room_id") @db.Uuid
+  /// First night taken off sale.
+  startDate       DateTime        @map("start_date") @db.Date
+  /// The first night that is free again, like a booking's departure.
+  endDate         DateTime        @map("end_date") @db.Date
+  reason          RoomBlockReason
+  note            String?
+  requestKey      String          @map("request_key")
+  createdByUserId String?         @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  property  Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  createdBy User?    @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([propertyId, requestKey], map: "room_block_one_per_request_key")
+  @@index([roomId, startDate])
+  @@map("room_block")
+}
+
+/// Why a room is off sale.
+enum RoomBlockReason {
+  MAINTENANCE
+  OWNER_USE
+  OTHER
+
+  @@map("room_block_reason")
+}
+
 /// A channel's iCal calendar for one room, read on a timer.
 ///
 /// Every event in it with nights still to come becomes a booking of this room
@@ -361,9 +417,9 @@ model GuestCheckIn {
   createdAt         DateTime         @default(now()) @map("created_at")
   updatedAt         DateTime         @updatedAt @map("updated_at")
 
-  booking     Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  checkedInBy User?           @relation("CheckInRecordedBy", fields: [checkedInByUserId], references: [id], onDelete: SetNull)
-  updatedBy   User?           @relation("CheckInUpdatedBy", fields: [updatedByUserId], references: [id], onDelete: SetNull)
+  booking     Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  checkedInBy User?          @relation("CheckInRecordedBy", fields: [checkedInByUserId], references: [id], onDelete: SetNull)
+  updatedBy   User?          @relation("CheckInUpdatedBy", fields: [updatedByUserId], references: [id], onDelete: SetNull)
   checkOut    GuestCheckOut?
 
   @@map("guest_check_in")

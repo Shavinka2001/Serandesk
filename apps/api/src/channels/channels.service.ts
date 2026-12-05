@@ -20,6 +20,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { FeedError, fetchCalendar } from './feed-fetch.js';
 import { parseCalendar, renderCalendar, type CalendarEvent } from './ical.js';
 import type { AuthUser } from '../auth/auth.types.js';
+import { blockOverlapping, lockRoom } from '../bookings/room-nights.js';
+
+/** Raised inside a write when a room block holds one of the event's nights. */
+class BlockedByRoomBlock extends Error {}
 
 /** The channels a calendar can be imported from: every source but DIRECT. */
 export const CHANNELS = ['AIRBNB', 'BOOKING_COM', 'AGODA', 'EXPEDIA', 'OTHER'] as const;
@@ -367,15 +371,28 @@ export class ChannelsService {
       select: { id: true, arrivalDate: true, departureDate: true },
     });
 
-    return renderCalendar(
-      room.name,
-      stays.map((stay) => ({
+    // Nights the desk took the room off sale are closed on every channel
+    // too, or a channel would sell a room with no working shower.
+    const blocks = await this.prisma.roomBlock.findMany({
+      where: { roomId: room.id, endDate: { gt: toDateColumn(today) } },
+      orderBy: { startDate: 'asc' },
+      select: { id: true, startDate: true, endDate: true },
+    });
+
+    const closed = [
+      ...stays.map((stay) => ({
         id: stay.id,
         arrival: toIsoDate(stay.arrivalDate),
         departure: toIsoDate(stay.departureDate),
       })),
-      new Date(),
-    );
+      ...blocks.map((block) => ({
+        id: block.id,
+        arrival: toIsoDate(block.startDate),
+        departure: toIsoDate(block.endDate),
+      })),
+    ].sort((a, b) => (a.arrival < b.arrival ? -1 : a.arrival > b.arrival ? 1 : 0));
+
+    return renderCalendar(room.name, closed, new Date());
   }
 
   // -------------------------------------------------------------------------
@@ -516,7 +533,7 @@ export class ChannelsService {
       if (row?.checkIn) continue;
 
       const result = row
-        ? await this.reschedule(row.id, event)
+        ? await this.reschedule(row.id, feed.room.id, event)
         : await this.insert(feed.id, feed.room.propertyId, feed.room.id, channel, event);
 
       if (result === 'written') {
@@ -587,7 +604,13 @@ export class ChannelsService {
     const requestKey = `ical:${feedId}:${createHash('sha256').update(event.uid).digest('hex').slice(0, 40)}`;
 
     try {
-      const inserted = await this.prisma.$executeRaw`
+      const inserted = await this.prisma.$transaction(async (tx) => {
+        await lockRoom(tx, roomId);
+        if (await blockOverlapping(tx, roomId, event.arrival, event.departure)) {
+          throw new BlockedByRoomBlock();
+        }
+
+        return tx.$executeRaw`
         INSERT INTO "booking" (
           "id", "property_id", "room_id", "guest_name",
           "arrival_date", "departure_date", "source", "channel_reference",
@@ -612,9 +635,12 @@ export class ChannelsService {
         )
         ON CONFLICT ("channel_feed_id", "external_uid") DO NOTHING
       `;
+      });
 
       return inserted === 1 ? 'written' : 'skipped';
     } catch (error) {
+      // The desk blocked those nights: reported like any other clash.
+      if (error instanceof BlockedByRoomBlock) return 'clash';
       // The arbiter above is named on purpose. A bare ON CONFLICT DO NOTHING
       // would also swallow the exclusion constraint, and a clash would
       // vanish instead of being reported.
@@ -629,10 +655,17 @@ export class ChannelsService {
   /** Moves an imported stay to new dates, or brings a withdrawn one back. */
   private async reschedule(
     bookingId: string,
+    roomId: string,
     event: CalendarEvent,
   ): Promise<'written' | 'clash'> {
     try {
-      await this.prisma.$executeRaw`
+      await this.prisma.$transaction(async (tx) => {
+        await lockRoom(tx, roomId);
+        if (await blockOverlapping(tx, roomId, event.arrival, event.departure)) {
+          throw new BlockedByRoomBlock();
+        }
+
+        await tx.$executeRaw`
         UPDATE "booking"
         SET "arrival_date" = ${event.arrival}::date,
             "departure_date" = ${event.departure}::date,
@@ -642,14 +675,19 @@ export class ChannelsService {
             "updated_at" = now()
         WHERE "id" = ${bookingId}::uuid
       `;
+      });
       return 'written';
     } catch (error) {
+      if (error instanceof BlockedByRoomBlock) return 'clash';
       if (sqlState(error) === '23P01') return 'clash';
       throw error;
     }
   }
 
-  /** True when every night of the event is already a confirmed stay here. */
+  /**
+   * True when every night of the event is already a confirmed stay here, or
+   * a night the desk blocked: our own export coming back from the channel.
+   */
   private async coveredByOtherStays(
     roomId: string,
     feedId: string,
@@ -666,10 +704,25 @@ export class ChannelsService {
       select: { arrivalDate: true, departureDate: true },
     });
 
-    const ranges = stays.map((stay) => ({
-      arrival: toIsoDate(stay.arrivalDate),
-      departure: toIsoDate(stay.departureDate),
-    }));
+    const blocks = await this.prisma.roomBlock.findMany({
+      where: {
+        roomId,
+        startDate: { lt: toDateColumn(event.departure) },
+        endDate: { gt: toDateColumn(event.arrival) },
+      },
+      select: { startDate: true, endDate: true },
+    });
+
+    const ranges = [
+      ...stays.map((stay) => ({
+        arrival: toIsoDate(stay.arrivalDate),
+        departure: toIsoDate(stay.departureDate),
+      })),
+      ...blocks.map((block) => ({
+        arrival: toIsoDate(block.startDate),
+        departure: toIsoDate(block.endDate),
+      })),
+    ];
 
     for (let night = event.arrival; night < event.departure; night = addDays(night, 1)) {
       if (!ranges.some((range) => range.arrival <= night && night < range.departure)) {

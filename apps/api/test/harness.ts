@@ -35,6 +35,7 @@ const TABLES = [
   'message_template',
   'guest_check_out',
   'guest_check_in',
+  'room_block',
   'booking',
   'channel_feed',
   'invitation',

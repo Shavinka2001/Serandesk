@@ -408,7 +408,7 @@ function BookingsScreen() {
       }
       setRefused({
         title: `${preferred.name} is no longer free`,
-        text: 'It was booked for some of those nights since the calendar was read. Pick another room below, or change the dates.',
+        text: 'It was booked or blocked for some of those nights since the calendar was read. Pick another room below, or change the dates.',
       });
     }
 

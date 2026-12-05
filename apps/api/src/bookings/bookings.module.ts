@@ -7,8 +7,13 @@ import { CheckInController } from './check-in.controller.js';
 import { CheckInService } from './check-in.service.js';
 import { CheckOutController } from './check-out.controller.js';
 import { CheckOutService } from './check-out.service.js';
-import { GuestMessagesController, MessageTemplatesController } from './messages.controller.js';
+import {
+  GuestMessagesController,
+  MessageTemplatesController,
+} from './messages.controller.js';
 import { MessagesService } from './messages.service.js';
+import { RoomBlocksController } from './room-blocks.controller.js';
+import { RoomBlocksService } from './room-blocks.service.js';
 
 @Module({
   imports: [PoliciesModule, BillingModule],
@@ -18,7 +23,14 @@ import { MessagesService } from './messages.service.js';
     CheckOutController,
     MessageTemplatesController,
     GuestMessagesController,
+    RoomBlocksController,
   ],
-  providers: [BookingsService, CheckInService, CheckOutService, MessagesService],
+  providers: [
+    BookingsService,
+    CheckInService,
+    CheckOutService,
+    MessagesService,
+    RoomBlocksService,
+  ],
 })
 export class BookingsModule {}

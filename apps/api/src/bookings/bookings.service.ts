@@ -24,6 +24,8 @@ import {
 } from '../common/dates.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
+import { BLOCK_INCLUDE, toBlockSummary, type RoomBlockSummary } from './room-blocks.service.js';
+import { blockedSentence, blockOverlapping, lockRoom } from './room-nights.js';
 
 /** The longest stretch the calendar reads at once: two months. */
 export const CALENDAR_MAX_DAYS = 62;
@@ -112,6 +114,9 @@ type BookingsBusiness = {
  * A class rather than a flag because it has to escape a transaction callback.
  */
 class AlreadySubmitted extends Error {}
+
+/** Raised inside the transaction when a block holds one of the nights. */
+class Blocked extends Error {}
 
 @Injectable()
 export class BookingsService {
@@ -264,6 +269,7 @@ export class BookingsService {
     days: number;
     rooms: AvailableRoom[];
     bookings: BookingSummary[];
+    blocks: RoomBlockSummary[];
   }> {
     const business = await this.requireVillaBusiness(businessId);
     const today = todayInZone(business.timezone);
@@ -271,7 +277,7 @@ export class BookingsService {
     const to = addDays(from, days);
     const villa = { businessId: business.id, kind: PropertyKind.VILLA };
 
-    const [rooms, rows] = await Promise.all([
+    const [rooms, rows, blocks] = await Promise.all([
       this.prisma.room.findMany({
         where: { property: villa },
         orderBy: { createdAt: 'asc' },
@@ -289,6 +295,16 @@ export class BookingsService {
         orderBy: [{ roomId: 'asc' }, { arrivalDate: 'asc' }, { guestName: 'asc' }],
         include: SUMMARY_INCLUDE,
       }),
+      // The nights taken off sale, by the same half-open overlap.
+      this.prisma.roomBlock.findMany({
+        where: {
+          property: villa,
+          startDate: { lt: toDateColumn(to) },
+          endDate: { gt: toDateColumn(from) },
+        },
+        orderBy: [{ roomId: 'asc' }, { startDate: 'asc' }],
+        include: BLOCK_INCLUDE,
+      }),
     ]);
 
     return {
@@ -299,6 +315,7 @@ export class BookingsService {
       days,
       rooms,
       bookings: rows.map(toSummary),
+      blocks: blocks.map(toBlockSummary),
     };
   }
 
@@ -344,6 +361,13 @@ export class BookingsService {
             status: BookingStatus.CONFIRMED,
             arrivalDate: { lt: toDateColumn(departure) },
             departureDate: { gt: toDateColumn(arrival) },
+          },
+        },
+        // Nor a room taken off sale for any of those nights.
+        blocks: {
+          none: {
+            startDate: { lt: toDateColumn(departure) },
+            endDate: { gt: toDateColumn(arrival) },
           },
         },
       },
@@ -433,9 +457,17 @@ export class BookingsService {
     if (already) return { booking: already, duplicate: true };
 
     const id = randomUUID();
+    let blocked: Awaited<ReturnType<typeof blockOverlapping>> = null;
 
     try {
       await this.prisma.$transaction(async (tx) => {
+        // A block is another table, which the exclusion constraint cannot
+        // see: the room's lock serialises this against a block being written
+        // for it, and the read below sees whatever that committed.
+        await lockRoom(tx, room.id);
+        blocked = await blockOverlapping(tx, room.id, input.arrival, input.departure);
+        if (blocked) throw new Blocked();
+
         const inserted = await tx.$executeRaw`
           INSERT INTO "booking" (
             "id", "property_id", "room_id", "guest_name",
@@ -482,6 +514,10 @@ export class BookingsService {
         );
       });
     } catch (error) {
+      if (error instanceof Blocked && blocked) {
+        throw new ConflictException(blockedSentence(room.name, blocked));
+      }
+
       // Either copy of a repeated submission may be the one that is refused,
       // so the DO NOTHING path and the exclusion violation ask the same
       // question first: is there already a booking for this request key? If

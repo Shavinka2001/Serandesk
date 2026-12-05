@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import {
   useCallback,
   useEffect,
@@ -15,6 +14,14 @@ import { CheckInSheet } from "../check-in-sheet";
 import { CheckOutSheet } from "../check-out-sheet";
 import { WhatsAppSheet } from "../whatsapp-sheet";
 import { Sheet, WhatsAppIcon } from "../../../components/sheet";
+import {
+  BlockDetailSheet,
+  BlockSheet,
+  SelectionBar,
+  Toast,
+  WrenchIcon,
+  type ToastMessage,
+} from "./blocks";
 import {
   ButtonLink,
   EmptyState,
@@ -34,14 +41,20 @@ import {
   type AvailableRoom,
   type Booking,
   type MessageKind,
+  type RoomBlock,
 } from "@/lib/api";
 import {
   addDays,
+  BLOCK_REASON_LABEL,
+  blockAsStay,
+  blockedFigures,
+  blockTitle,
   daysBetween,
   daysOf,
   freeNights,
   headingFor,
   isIsoDate,
+  longestFrom,
   newBookingHref,
   occupancy,
   percent,
@@ -50,6 +63,7 @@ import {
   STATE_LABEL,
   startFor,
   stayState,
+  stretchSelection,
   todayInZone,
   VIEW_LENGTHS,
   type StayState,
@@ -86,6 +100,16 @@ type CalendarData = {
   days: number;
   rooms: AvailableRoom[];
   bookings: Booking[];
+  blocks: RoomBlock[];
+};
+
+/** Free nights chosen in one room: from column `first`, `nights` long. */
+type Chosen = {
+  roomId: string;
+  first: number;
+  nights: number;
+  /** Chosen from the keyboard, so the bar that opens takes focus. */
+  viaKeyboard: boolean;
 };
 
 type ViewState =
@@ -148,6 +172,27 @@ export default function CalendarPage() {
   const [open, setOpen] = useState<OpenSheet | null>(null);
   const close = useCallback(() => setOpen(null), []);
 
+  /** Free nights chosen on the grid, waiting to be booked or blocked. */
+  const [chosen, setChosen] = useState<Chosen | null>(null);
+  /** The block form, with what it opens filled in. */
+  const [blockForm, setBlockForm] = useState<{
+    roomId: string;
+    start: string;
+    end: string;
+  } | null>(null);
+  const closeBlockForm = useCallback(() => setBlockForm(null), []);
+  /** The block whose sheet is open. */
+  const [openBlock, setOpenBlock] = useState<RoomBlock | null>(null);
+  const closeBlock = useCallback(() => setOpenBlock(null), []);
+
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const clearToast = useCallback(() => setToast(null), []);
+  const say = useCallback(
+    (text: string, action?: ToastMessage["action"]) =>
+      setToast({ id: Date.now(), text, action }),
+    [],
+  );
+
   // What is on screen now, for a failed read to fall back to.
   const viewRef = useRef(view);
   useEffect(() => {
@@ -176,6 +221,7 @@ export default function CalendarPage() {
             days: result.data.days,
             rooms: result.data.rooms,
             bookings: result.data.bookings,
+            blocks: result.data.blocks,
           },
           refreshing: false,
           refreshFailed: null,
@@ -241,6 +287,8 @@ export default function CalendarPage() {
 
   /** Moves the view, keeping what is on screen until the new days arrive. */
   function show(nextFrom: string, nextLength: ViewLength) {
+    // Chosen nights belong to the days that were on screen.
+    setChosen(null);
     setFrom(nextFrom);
     setLength(nextLength);
     setView((current) =>
@@ -294,6 +342,76 @@ export default function CalendarPage() {
     [read],
   );
 
+  /** Reads the days on screen again, keeping them shown meanwhile. */
+  const reread = useCallback(() => {
+    setView((current) =>
+      current.kind === "ready" ? { ...current, refreshing: true } : current,
+    );
+    void read(windowRef.current.from, windowRef.current.length);
+  }, [read]);
+
+  /** A block was made: drawn at once, with a way to take it back. */
+  const blockSaved = useCallback(
+    (block: RoomBlock) => {
+      setBlockForm(null);
+      setChosen(null);
+      setView((current) =>
+        current.kind === "ready"
+          ? {
+              ...current,
+              data: {
+                ...current.data,
+                blocks: [
+                  ...current.data.blocks.filter(
+                    (entry) => entry.id !== block.id,
+                  ),
+                  block,
+                ],
+              },
+            }
+          : current,
+      );
+      say(
+        `${block.roomName} blocked for ${block.nights} ${block.nights === 1 ? "night" : "nights"}.`,
+        {
+          label: "Undo",
+          run: () => {
+            void api.removeRoomBlock(businessId, block.id).then((result) => {
+              say(
+                result.ok
+                  ? `${block.roomName} is back on sale.`
+                  : friendly(result as ApiFailure, "unblock-room"),
+              );
+              reread();
+            });
+          },
+        },
+      );
+      reread();
+    },
+    [businessId, reread, say],
+  );
+
+  const blockRemoved = useCallback(
+    (message: string) => {
+      setOpenBlock(null);
+      say(message);
+      reread();
+    },
+    [reread, say],
+  );
+
+  // Escape lets go of chosen nights, unless a sheet is open: Escape is its.
+  const sheetOpen = open !== null || blockForm !== null || openBlock !== null;
+  useEffect(() => {
+    if (!chosen || sheetOpen) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setChosen(null);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [chosen, sheetOpen]);
+
   const today =
     view.kind === "ready" ? view.data.today : todayInZone(business.timezone);
 
@@ -323,12 +441,34 @@ export default function CalendarPage() {
       <PageHeader
         title="Calendar"
         meta={rangeText}
-        hint="Every room, day by day. Press a stay to work on it, or a free night to book it."
+        hint={
+          mayBook
+            ? "Every room, day by day. Press a stay to work on it. Press or drag across free nights to book or block them."
+            : "Every room, day by day. Press a stay to see it."
+        }
         action={
           mayBook ? (
-            <ButtonLink href={`/app/${businessId}/bookings?new=1`}>
-              New booking
-            </ButtonLink>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                disabled={view.kind !== "ready" || view.data.rooms.length === 0}
+                onClick={() => {
+                  if (view.kind !== "ready") return;
+                  setBlockForm({
+                    roomId: view.data.rooms[0]?.id ?? "",
+                    start: view.data.today,
+                    end: addDays(view.data.today, 1),
+                  });
+                }}
+                className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-sand-deep bg-porcelain px-5 py-3 text-base font-medium text-ink transition-colors hover:bg-sand-soft focus-ring disabled:cursor-not-allowed disabled:opacity-55 sm:w-auto"
+              >
+                <WrenchIcon className="size-4" />
+                Block nights
+              </button>
+              <ButtonLink href={`/app/${businessId}/bookings?new=1`}>
+                New booking
+              </ButtonLink>
+            </div>
           ) : undefined
         }
       />
@@ -395,16 +535,59 @@ export default function CalendarPage() {
               <Summary data={view.data} />
               <Timeline
                 data={view.data}
-                businessId={businessId}
                 mayBook={mayBook}
                 refreshing={view.refreshing}
+                chosen={chosen}
+                onChoose={setChosen}
                 onOpen={(booking) => setOpen({ sheet: "stay", booking })}
+                onOpenBlock={setOpenBlock}
               />
               <Legend mayBook={mayBook} />
+              {/* Room for the chosen-nights bar, so it never covers the last row. */}
+              {chosen && <div aria-hidden="true" className="h-36 sm:h-20" />}
             </>
           )}
         </>
       )}
+
+      {view.kind === "ready" && chosen && !sheetOpen && (
+        <ChosenBar
+          data={view.data}
+          businessId={businessId}
+          chosen={chosen}
+          onChange={setChosen}
+          onBlock={(roomId, start, end) => setBlockForm({ roomId, start, end })}
+          onClear={() => setChosen(null)}
+        />
+      )}
+
+      {blockForm && view.kind === "ready" && (
+        <BlockSheet
+          businessId={businessId}
+          rooms={view.data.rooms}
+          today={today}
+          initial={blockForm}
+          onClose={closeBlockForm}
+          onSaved={blockSaved}
+        />
+      )}
+
+      {openBlock && (
+        <BlockDetailSheet
+          businessId={businessId}
+          block={openBlock}
+          today={today}
+          mayChange={mayBook}
+          onClose={closeBlock}
+          onRemoved={blockRemoved}
+        />
+      )}
+
+      <Toast
+        toast={toast}
+        onDone={clearToast}
+        raised={view.kind === "ready" && chosen !== null && !sheetOpen}
+      />
 
       {open?.sheet === "stay" && (
         <StaySheet
@@ -647,16 +830,19 @@ function Summary({ data }: { data: CalendarData }) {
     data.today,
   );
   const rooms = data.rooms.length;
+  const blocked = blockedFigures(data.blocks, data.from, data.days, data.today);
+  const sellable = Math.max(figures.totalNights - blocked.blockedNights, 0);
 
   const tiles: { label: string; value: string; hint?: string }[] = [];
   if (figures.tonight !== null) {
+    const offSale = blocked.blockedTonight ?? 0;
+    const free = Math.max(rooms - figures.tonight - offSale, 0);
     tiles.push({
       label: "Tonight",
       value: `${figures.tonight} of ${rooms}`,
       hint:
-        figures.tonight === rooms
-          ? "Full house"
-          : `${rooms - figures.tonight} free`,
+        (free === 0 && offSale === 0 ? "Full house" : `${free} free`) +
+        (offSale > 0 ? ` · ${offSale} blocked` : ""),
     });
     tiles.push({
       label: "Arriving today",
@@ -669,8 +855,10 @@ function Summary({ data }: { data: CalendarData }) {
   }
   tiles.push({
     label: "Booked in view",
-    value: `${percent(figures.bookedNights, figures.totalNights)}%`,
-    hint: `${figures.bookedNights} of ${figures.totalNights} room-nights`,
+    value: `${percent(figures.bookedNights, sellable)}%`,
+    hint:
+      `${figures.bookedNights} of ${sellable} room-nights` +
+      (blocked.blockedNights > 0 ? ` · ${blocked.blockedNights} blocked` : ""),
   });
 
   return (
@@ -719,16 +907,20 @@ function barClass(state: StayState, direct: boolean): string {
 
 function Timeline({
   data,
-  businessId,
   mayBook,
   refreshing,
+  chosen,
+  onChoose,
   onOpen,
+  onOpenBlock,
 }: {
   data: CalendarData;
-  businessId: string;
   mayBook: boolean;
   refreshing: boolean;
+  chosen: Chosen | null;
+  onChoose: (chosen: Chosen) => void;
   onOpen: (booking: Booking) => void;
+  onOpenBlock: (block: RoomBlock) => void;
 }) {
   const days = useMemo(
     () => daysOf(data.from, data.days),
@@ -739,17 +931,79 @@ function Timeline({
     [days],
   );
   const todayIndex = daysBetween(data.from, data.today);
-  const free = useMemo(
-    () =>
-      freeNights(
-        data.rooms.map((room) => room.id),
-        data.bookings,
-        data.from,
-        data.days,
-        data.today,
-      ),
-    [data],
-  );
+  const free = useMemo(() => takenFree(data), [data]);
+
+  /**
+   * A drag across free nights, while the mouse button is down. Touch does not
+   * drag - on a phone a swipe scrolls the days - so a tap chooses one night
+   * and the bar's stepper makes it longer.
+   */
+  const [draft, setDraft] = useState<{
+    roomId: string;
+    first: number;
+    last: number;
+  } | null>(null);
+  /** The click that ends a drag is the drag's, not a new one-night choice. */
+  const dragEnded = useRef(false);
+
+  // The bar for chosen nights sits over the bottom of the screen: on a phone
+  // the row just tapped would be under it, so it is brought up above it.
+  const chosenKey = chosen ? `${chosen.roomId}:${chosen.first}` : null;
+  useEffect(() => {
+    if (!chosenKey) return;
+    const [roomId, first] = chosenKey.split(":");
+    document
+      .querySelector(`[data-room="${roomId}"][data-night="${first}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [chosenKey]);
+
+  function startDrag(
+    event: React.PointerEvent<HTMLButtonElement>,
+    roomId: string,
+    anchor: number,
+  ) {
+    if (event.pointerType === "touch" || event.button !== 0) return;
+    // No text selection while dragging across the grid.
+    event.preventDefault();
+    const freeHere = free.get(roomId) ?? new Set<number>();
+    let current = { roomId, first: anchor, last: anchor };
+    setDraft(current);
+
+    function onMove(move: PointerEvent) {
+      const cell = document
+        .elementFromPoint(move.clientX, move.clientY)
+        ?.closest<HTMLElement>("[data-night]");
+      if (!cell || cell.dataset.room !== roomId) return;
+      const pointer = Number(cell.dataset.night);
+      const span = stretchSelection(freeHere, anchor, pointer);
+      if (span.first !== current.first || span.last !== current.last) {
+        current = { roomId, ...span };
+        setDraft(current);
+      }
+    }
+    function onUp() {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      dragEnded.current = true;
+      setDraft(null);
+      onChoose({
+        roomId,
+        first: current.first,
+        nights: current.last - current.first + 1,
+        viaKeyboard: false,
+      });
+    }
+    function onCancel() {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      setDraft(null);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  }
 
   // A week fits a phone without scrolling; a fortnight or a month scrolls
   // sideways rather than squeezing its columns past reading.
@@ -796,7 +1050,7 @@ function Timeline({
         }`}
         aria-busy={refreshing || undefined}
       >
-        <div className="grid" style={gridStyle}>
+        <div className="grid select-none" style={gridStyle}>
           {/* Header row */}
           <div className="sticky left-0 z-20 flex items-end border-b border-sand-deep bg-porcelain px-3 pb-2 text-[0.6875rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
             Room
@@ -838,8 +1092,17 @@ function Timeline({
             const stays = data.bookings.filter(
               (booking) => booking.roomId === room.id,
             );
+            const blocksHere = data.blocks.filter(
+              (block) => block.roomId === room.id,
+            );
             const freeHere = free.get(room.id) ?? new Set<number>();
             const last = rowIndex === data.rooms.length - 1;
+            const span =
+              draft?.roomId === room.id
+                ? { first: draft.first, nights: draft.last - draft.first + 1 }
+                : chosen?.roomId === room.id
+                  ? { first: chosen.first, nights: chosen.nights }
+                  : null;
 
             return (
               <div
@@ -882,11 +1145,29 @@ function Timeline({
                       if (!bookable)
                         return <div key={date} className={cellClass} />;
                       return (
-                        <Link
+                        <button
                           key={date}
-                          href={newBookingHref(businessId, room.id, date)}
-                          aria-label={`Book ${room.name} for the night of ${formatStayDate(date)}`}
-                          className={`group flex items-center justify-center transition-colors hover:bg-lagoon/10 focus-ring focus-visible:bg-lagoon/10 ${cellClass}`}
+                          type="button"
+                          data-night={index}
+                          data-room={room.id}
+                          aria-label={`${room.name}, night of ${formatStayDate(date)}: free. Choose to book or block`}
+                          onPointerDown={(event) =>
+                            startDrag(event, room.id, index)
+                          }
+                          onClick={(event) => {
+                            if (dragEnded.current) {
+                              dragEnded.current = false;
+                              return;
+                            }
+                            onChoose({
+                              roomId: room.id,
+                              first: index,
+                              nights: 1,
+                              // A click with no pointer behind it is Enter or Space.
+                              viaKeyboard: event.detail === 0,
+                            });
+                          }}
+                          className={`group flex scroll-mx-24 scroll-mt-24 scroll-mb-52 cursor-cell items-center justify-center sm:scroll-mb-32 transition-colors hover:bg-lagoon/10 focus-ring focus-visible:bg-lagoon/10 ${cellClass}`}
                         >
                           <span
                             aria-hidden="true"
@@ -894,10 +1175,30 @@ function Timeline({
                           >
                             +
                           </span>
-                        </Link>
+                        </button>
                       );
                     })}
                   </div>
+
+                  {/* The nights being chosen, over the free days. */}
+                  {span && (
+                    <ChosenSpan
+                      first={span.first}
+                      nights={span.nights}
+                      length={data.days}
+                    />
+                  )}
+
+                  {/* Nights off sale. */}
+                  {blocksHere.map((block) => (
+                    <BlockBar
+                      key={block.id}
+                      block={block}
+                      from={data.from}
+                      length={data.days}
+                      onOpen={onOpenBlock}
+                    />
+                  ))}
 
                   {/* The stays, over the days. */}
                   {stays.map((booking) => (
@@ -923,6 +1224,138 @@ function Timeline({
         />
       )}
     </div>
+  );
+}
+
+/** Each room's free nights in view: not past, not a stay's, not blocked. */
+function takenFree(data: CalendarData) {
+  return freeNights(
+    data.rooms.map((room) => room.id),
+    [...data.bookings, ...data.blocks.map(blockAsStay)],
+    data.from,
+    data.days,
+    data.today,
+  );
+}
+
+/** The chosen nights, drawn as whole days behind the bars. */
+function ChosenSpan({
+  first,
+  nights,
+  length,
+}: {
+  first: number;
+  nights: number;
+  length: number;
+}) {
+  const shown = Math.min(nights, length - first);
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        left: `${(first / length) * 100}%`,
+        width: `${(shown / length) * 100}%`,
+      }}
+      className={`pointer-events-none absolute inset-y-1 z-[5] flex items-end justify-center rounded-lg bg-lagoon/15 pb-0.5 ring-2 ring-lagoon ring-inset ${
+        nights > shown ? "rounded-r-none" : ""
+      }`}
+    >
+      <span className="rounded-full bg-lagoon px-1.5 text-[0.625rem] leading-4 font-semibold whitespace-nowrap text-porcelain">
+        {nights} {nights === 1 ? "night" : "nights"}
+        {nights > shown ? " ›" : ""}
+      </span>
+    </div>
+  );
+}
+
+/** A block: striped and grey, so it never reads as a guest. */
+function BlockBar({
+  block,
+  from,
+  length,
+  onOpen,
+}: {
+  block: RoomBlock;
+  from: string;
+  length: number;
+  onOpen: (block: RoomBlock) => void;
+}) {
+  const placement = placeBar(blockAsStay(block), from, length);
+  if (!placement) return null;
+
+  const label =
+    `${block.roomName} blocked, ${BLOCK_REASON_LABEL[block.reason]}` +
+    (block.note ? `: ${block.note}` : "") +
+    `, ${formatStayDate(block.start, { year: false })} to ${formatStayDate(block.end, { year: false })}, ` +
+    `${block.nights} ${block.nights === 1 ? "night" : "nights"}`;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(block)}
+      aria-label={label}
+      title={label}
+      style={{
+        left: `calc(${placement.left * 100}% + 2px)`,
+        width: `calc(${placement.width * 100}% - 4px)`,
+      }}
+      className={`absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border border-ink/25 bg-[repeating-linear-gradient(135deg,rgba(21,41,44,0.07)_0_6px,rgba(21,41,44,0.13)_6px_12px)] px-2 text-left text-xs font-semibold text-ink-soft shadow-sm transition-[transform,box-shadow] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${
+        placement.clippedStart ? "rounded-l-none border-l-0" : "rounded-l-lg"
+      } ${placement.clippedEnd ? "rounded-r-none border-r-0" : "rounded-r-lg"}`}
+    >
+      {placement.clippedStart && <span aria-hidden="true">‹</span>}
+      <WrenchIcon />
+      <span className="min-w-0 truncate">{blockTitle(block)}</span>
+      {placement.clippedEnd && (
+        <span aria-hidden="true" className="ml-auto pl-0.5">
+          ›
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** The bar for the chosen nights, worked out from what is on screen. */
+function ChosenBar({
+  data,
+  businessId,
+  chosen,
+  onChange,
+  onBlock,
+  onClear,
+}: {
+  data: CalendarData;
+  businessId: string;
+  chosen: Chosen;
+  onChange: (chosen: Chosen) => void;
+  onBlock: (roomId: string, start: string, end: string) => void;
+  onClear: () => void;
+}) {
+  const room = data.rooms.find((entry) => entry.id === chosen.roomId);
+  const freeHere = takenFree(data).get(chosen.roomId);
+  // The nights were taken while they sat chosen (a refresh brought a new
+  // stay): let them go rather than offer what would be refused.
+  if (!room || !freeHere?.has(chosen.first)) return null;
+
+  const maxNights = longestFrom(freeHere, chosen.first, data.days);
+  const nights = Math.min(chosen.nights, maxNights);
+  const arrival = addDays(data.from, chosen.first);
+  const departure = addDays(arrival, nights);
+
+  return (
+    <SelectionBar
+      roomName={room.name}
+      arrival={arrival}
+      nights={nights}
+      maxNights={maxNights}
+      bookHref={newBookingHref(businessId, room.id, arrival, departure)}
+      focusOnShow={chosen.viaKeyboard}
+      onNights={(next) =>
+        onChange({ ...chosen, nights: next, viaKeyboard: false })
+      }
+      onBlock={() => onBlock(room.id, arrival, departure)}
+      onClear={onClear}
+    />
   );
 }
 
@@ -1034,6 +1467,11 @@ function Legend({ mayBook }: { mayBook: boolean }) {
     { label: STATE_LABEL["in-house"], className: barClass("in-house", true) },
     { label: STATE_LABEL["no-show"], className: barClass("no-show", true) },
     { label: STATE_LABEL.departed, className: barClass("departed", true) },
+    {
+      label: "Blocked",
+      className:
+        "border-ink/25 bg-[repeating-linear-gradient(135deg,rgba(21,41,44,0.07)_0_3px,rgba(21,41,44,0.16)_3px_6px)]",
+    },
   ];
 
   return (
@@ -1055,7 +1493,7 @@ function Legend({ mayBook }: { mayBook: boolean }) {
           >
             +
           </span>
-          Free night: press to book
+          Free night: press or drag to book or block
         </span>
       )}
     </div>

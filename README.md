@@ -324,9 +324,32 @@ Rules that the API enforces, not the interface:
     in by now, checked out. Tiles above give tonight's rooms, today's
     arrivals and departures, and how full the view is.
   - A stay opens a sheet with its check-in, check-out, bill, WhatsApp and
-    cancel. A free night opens the new-booking form with that room and night
-    filled in; if the room went in the meantime, the form says so and shows
-    what is left.
+    cancel.
+  - Free nights are chosen by pressing one, or by dragging across several
+    with the mouse (a drag stops at the next stay, never jumping it). A bar
+    at the bottom then offers **Book N nights**, which opens the new-booking
+    form with the room and dates filled in, or **Block**. Its stepper changes
+    the length from the keyboard or on a phone, where a swipe scrolls instead.
+    If the room went in the meantime, the form says so and shows what is left.
+- **Room blocks.** A room is taken off sale without a guest - maintenance,
+  the owner's use, or something else with a note - from the calendar's
+  chosen nights or its **Block nights** button. Owner and Reception both may.
+  - A block is drawn as a grey striped bar. The availability search leaves
+    the room out, a booking for those nights is refused with a sentence
+    naming the block, and the room's iCal export lists the nights as "Not
+    available", so the channels close them too.
+  - A block is refused over a guest's nights (naming the guest), over
+    another block, in the past, or over 366 nights. A retried submission
+    answers with the block it made.
+  - The block's sheet puts the room back on sale: a block still to come is
+    deleted, one under way is ended today with the past nights kept. A new
+    block can be undone from the message that confirms it.
+  - Blocks and stays live in two tables, so no constraint can keep them
+    apart. Every writer of either - a desk booking, a channel import, a new
+    block - takes the room's row lock and checks the other table in the same
+    transaction; `room_block_one_per_night` keeps blocks apart from each
+    other. A channel event over blocked nights is listed as a clash for the
+    owner, and the channel echoing a block back is not.
   - It opens a day before today, so this morning's departures are on it.
     Previous, next, Today and a date picker move it; the length is remembered
     per browser; a phone shows a week that fits the screen.
@@ -438,7 +461,9 @@ Rules that the API enforces, not the interface:
 | `GET /api/businesses/:businessId/bookings` | Member of that business. Upcoming stays, soonest arrival first. |
 | `GET /api/businesses/:businessId/bookings/day?date=` | Member of that business. One day's arrivals and departures; `date` defaults to today in the property's zone. |
 | `GET /api/businesses/:businessId/bookings/availability?arrival=&departure=` | Member of that business |
-| `GET /api/businesses/:businessId/bookings/calendar?from=&days=` | Member of that business. Every room and the confirmed stays holding a night in `[from, from + days)`; `from` defaults to today in the property's zone, `days` to 14 (1 to 62). |
+| `GET /api/businesses/:businessId/bookings/calendar?from=&days=` | Member of that business. Every room, and the confirmed stays and room blocks holding a night in `[from, from + days)`; `from` defaults to today in the property's zone, `days` to 14 (1 to 62). |
+| `POST /api/businesses/:businessId/room-blocks` | Owner or Reception. `{ roomId, start, end, reason, note?, requestKey }` takes `[start, end)` off sale; `reason` is `MAINTENANCE`, `OWNER_USE` or `OTHER` (which needs a note). 409 over a guest or another block. |
+| `DELETE /api/businesses/:businessId/room-blocks/:blockId` | Owner or Reception. Puts the room back on sale: `deleted` for a block still to come, `ended` (today) for one under way; 409 when already over. |
 | `POST /api/businesses/:businessId/bookings` | Member of that business: Owner or Reception |
 | `POST /api/businesses/:businessId/bookings/:bookingId/cancel` | Member of that business: Owner or Reception |
 | `GET /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. The stay and its check-in record (`null` until then). |
@@ -529,7 +554,11 @@ repeat and two desks at once making one check-out and one invoice, undo and
 check-out again, and another business's guest. The calendar (`calendar.e2e-spec.ts`)
 covers every room in order, the default day, the half-open edges of the
 range, cancelled stays, another villa, the 62-day limit and bad input, a
-year end, Reception and a restaurant. The web app's calendar arithmetic has
+year end, Reception and a restaurant. Room blocks (`room-blocks.e2e-spec.ts`)
+cover the calendar, the search and the booking refusal with half-open edges,
+a block over a guest or another block, a repeated submission, a block and a
+booking racing for the same nights, field-by-field validation, deleting and
+ending a block, roles and other villas, and the iCal export and import. The web app's calendar arithmetic has
 unit tests in `apps/web/lib/calendar.test.ts` (`npm test --workspace @serandesk/web`). Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
@@ -597,8 +626,8 @@ list, the front desk day, check-in and check-out. There is no amendment
 (an early check-out keeps the booked nights held),
 no rate plans, no guest profile carried between stays, no document scan
 or photo, and no
-drag-and-drop on the calendar (moving a stay means cancelling and booking
-again). Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
+moving a stay on the calendar (moving a stay means cancelling and booking
+again), and a block's dates are not edited in place (end it and block again). Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
 it is the shift, not a diary. A turnover is shown, not tracked - there is no
 housekeeping state, so nothing on the screen claims a room has been cleaned.
 

@@ -56,6 +56,12 @@ npx prisma migrate status    # "Database schema is up to date!"
 Close that PowerShell window afterwards. It is the only place those
 variables were set.
 
+**Every later release that adds a migration** (for example
+`20261206100000_room_blocks`) runs the same three commands **before** the
+code is pushed. The migrations are additive, so the running API is not
+affected by them, while new code started against an unmigrated database
+fails on the first query that reads the new table.
+
 Keep the two connection strings for step 4. Print them with:
 
 ```powershell

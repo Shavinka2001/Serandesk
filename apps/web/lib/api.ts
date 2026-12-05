@@ -299,6 +299,26 @@ export type ChannelFeed = {
 };
 
 /** A room free for the whole of the stay that was asked about. */
+/** Why a room is off sale. */
+export type RoomBlockReason = 'MAINTENANCE' | 'OWNER_USE' | 'OTHER';
+
+/**
+ * Nights a room is taken off sale without a guest. The same half-open pair
+ * as a stay: `start` is the first night held, `end` the first free again.
+ */
+export type RoomBlock = {
+  id: string;
+  roomId: string;
+  roomName: string;
+  start: string;
+  end: string;
+  nights: number;
+  reason: RoomBlockReason;
+  note: string | null;
+  createdByName: string | null;
+  createdAt: string;
+};
+
 export type AvailableRoom = {
   id: string;
   name: string;
@@ -536,8 +556,40 @@ export const api = {
       days: number;
       rooms: AvailableRoom[];
       bookings: Booking[];
+      blocks: RoomBlock[];
     }>(`/businesses/${businessId}/bookings/calendar${suffix}`);
   },
+
+  /**
+   * Takes nights of one room off sale. `requestKey` belongs to the
+   * submission, as for a booking: a retry answers with the block it made.
+   * A 409 is a guest already on those nights, or a block already there.
+   */
+  createRoomBlock: (
+    businessId: string,
+    body: {
+      roomId: string;
+      start: string;
+      end: string;
+      reason: RoomBlockReason;
+      note?: string | null;
+      requestKey: string;
+    },
+  ) =>
+    call<{ block: RoomBlock; duplicate: boolean }>(`/businesses/${businessId}/room-blocks`, {
+      method: 'POST',
+      body,
+    }),
+
+  /**
+   * Puts a room back on sale. A block still to come is deleted (`deleted`);
+   * one under way ends today (`ended`). A 404 is a block already gone.
+   */
+  removeRoomBlock: (businessId: string, blockId: string) =>
+    call<{ outcome: 'deleted' | 'ended'; block: RoomBlock }>(
+      `/businesses/${businessId}/room-blocks/${blockId}`,
+      { method: 'DELETE' },
+    ),
 
   /**
    * The rooms free for the whole stay.

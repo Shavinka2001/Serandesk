@@ -85,6 +85,20 @@ export class BusinessPolicy {
   }
 
   /**
+   * Owner and Reception may both take a room off sale and put it back. The
+   * desk is who knows the shower is broken or the owner is coming.
+   */
+  async blockRooms(user: AuthUser | null, businessId: string): Promise<boolean> {
+    const membership = await this.activeMembership(user, businessId);
+    if (!membership) return false;
+
+    return (
+      membership.role === MembershipRole.OWNER ||
+      membership.role === MembershipRole.RECEPTION
+    );
+  }
+
+  /**
    * Owner and Reception may check a guest in, and read and correct what was
    * recorded. Checking guests in is the desk's work; the identity documents
    * it records are read by nobody outside the business.

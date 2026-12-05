@@ -1,4 +1,4 @@
-import type { Booking } from "./api";
+import type { Booking, RoomBlock, RoomBlockReason } from "./api";
 
 /**
  * The room timeline's arithmetic, kept apart from the screen so it can be
@@ -304,19 +304,166 @@ export function freeNights(
 }
 
 /**
- * The new-booking address for one free night of one room: the bookings
- * screen with the form open, the dates and the room filled in.
+ * The new-booking address for free nights of one room: the bookings screen
+ * with the form open, the dates and the room filled in. One night unless a
+ * departure is given.
  */
 export function newBookingHref(
   businessId: string,
   roomId: string,
-  night: string,
+  arrival: string,
+  departure: string = addDays(arrival, 1),
 ): string {
   const query = new URLSearchParams({
     new: "1",
-    arrival: night,
-    departure: addDays(night, 1),
+    arrival,
+    departure,
     room: roomId,
   });
   return `/app/${businessId}/bookings?${query.toString()}`;
+}
+
+// ---------------------------------------------------------------------------
+// Room blocks
+// ---------------------------------------------------------------------------
+
+/** A block in the shape the night arithmetic above reads. */
+export function blockAsStay(
+  block: Pick<RoomBlock, "roomId" | "start" | "end">,
+): Pick<Booking, "roomId" | "arrival" | "departure"> {
+  return { roomId: block.roomId, arrival: block.start, departure: block.end };
+}
+
+/** The words for a block's reason, on the bar and in the sheet. */
+export const BLOCK_REASON_LABEL: Record<RoomBlockReason, string> = {
+  MAINTENANCE: "Maintenance",
+  OWNER_USE: "Owner’s use",
+  OTHER: "Blocked",
+};
+
+/** A block's name on the calendar: its note when it has one, else the reason. */
+export function blockTitle(block: Pick<RoomBlock, "reason" | "note">): string {
+  return block.note ?? BLOCK_REASON_LABEL[block.reason];
+}
+
+/** Room-nights off sale in a view, and rooms off sale tonight (null out of view). */
+export function blockedFigures(
+  blocks: Pick<RoomBlock, "roomId" | "start" | "end">[],
+  from: string,
+  length: number,
+  today: string,
+): { blockedNights: number; blockedTonight: number | null } {
+  let blockedNights = 0;
+  for (const block of blocks)
+    blockedNights += nightsInView(blockAsStay(block), from, length).length;
+
+  const todayIndex = daysBetween(from, today);
+  const tonightInView = todayIndex >= 0 && todayIndex < length;
+
+  return {
+    blockedNights,
+    blockedTonight: tonightInView
+      ? new Set(
+          blocks
+            .filter((block) => block.start <= today && block.end > today)
+            .map((block) => block.roomId),
+        ).size
+      : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Choosing nights
+// ---------------------------------------------------------------------------
+
+/** A run of free nights in one room, as column indexes, `last` included. */
+export type NightSelection = { roomId: string; first: number; last: number };
+
+/**
+ * The free nights between where a drag began and where the pointer is now.
+ *
+ * Only ever a run with no gap: the selection grows from the anchor towards
+ * the pointer and stops at the first night that is not free, so dragging
+ * across a stay never selects nights on its far side.
+ */
+export function stretchSelection(
+  free: ReadonlySet<number>,
+  anchor: number,
+  pointer: number,
+): { first: number; last: number } {
+  if (!free.has(anchor)) return { first: anchor, last: anchor };
+  const step = pointer >= anchor ? 1 : -1;
+  let reached = anchor;
+  while (reached !== pointer && free.has(reached + step)) reached += step;
+  return step === 1
+    ? { first: anchor, last: reached }
+    : { first: reached, last: anchor };
+}
+
+/**
+ * The most nights a selection starting at `first` may hold.
+ *
+ * Inside the view it stops at the next night that is taken. A run that
+ * reaches the last column may go on past it, up to `beyond` nights in all:
+ * those nights are not on screen, and the booking form or the API checks
+ * them instead.
+ */
+export function longestFrom(
+  free: ReadonlySet<number>,
+  first: number,
+  length: number,
+  beyond = 60,
+): number {
+  let count = 0;
+  while (first + count < length && free.has(first + count)) count += 1;
+  if (count === 0) return 0;
+  return first + count === length ? Math.max(count, beyond) : count;
+}
+
+/** The longest a room can be blocked in one go, as the API allows. */
+export const BLOCK_MAX_NIGHTS = 366;
+export const BLOCK_NOTE_MAX = 120;
+
+export type BlockFormProblems = Partial<
+  Record<"room" | "start" | "end" | "note", string>
+>;
+
+/**
+ * What is wrong with a block before it is sent, field by field, in the
+ * API's own rules. The API stays the authority; this saves a round trip and
+ * says it beside the field.
+ */
+export function blockFormProblems(
+  values: {
+    roomId: string;
+    start: string;
+    end: string;
+    reason: RoomBlockReason;
+    note: string;
+  },
+  today: string,
+): BlockFormProblems {
+  const problems: BlockFormProblems = {};
+  if (!values.roomId) problems.room = "Choose the room.";
+
+  if (!isIsoDate(values.start)) problems.start = "Choose the first night.";
+  else if (values.start < today)
+    problems.start = "That night has passed. Choose tonight or later.";
+
+  if (!isIsoDate(values.end)) problems.end = "Choose the day it is free again.";
+  else if (isIsoDate(values.start) && values.end <= values.start)
+    problems.end = "This must be at least one day after the first night.";
+  else if (
+    isIsoDate(values.start) &&
+    daysBetween(values.start, values.end) > BLOCK_MAX_NIGHTS
+  )
+    problems.end = `Block at most ${BLOCK_MAX_NIGHTS} nights at a time.`;
+
+  const note = values.note.trim();
+  if (values.reason === "OTHER" && !note)
+    problems.note = "Say what the room is blocked for.";
+  else if (note.length > BLOCK_NOTE_MAX)
+    problems.note = `Use at most ${BLOCK_NOTE_MAX} characters.`;
+
+  return problems;
 }
