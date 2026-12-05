@@ -151,7 +151,16 @@ type NavGroup = 'desk' | 'property' | 'admin';
 type NavItem = {
   href: string;
   label: string;
-  icon: 'overview' | 'calendar' | 'bookings' | 'rooms' | 'messages' | 'menu' | 'team' | 'settings';
+  icon:
+    | 'overview'
+    | 'calendar'
+    | 'bookings'
+    | 'rooms'
+    | 'prices'
+    | 'messages'
+    | 'menu'
+    | 'team'
+    | 'settings';
   group: NavGroup;
 };
 
@@ -199,6 +208,7 @@ function navigationFor(
     items.push({ href: `${base}/bookings`, label: 'Bookings', icon: 'bookings', group: 'desk' });
     items.push({ href: `${base}/messages`, label: 'Messages', icon: 'messages', group: 'desk' });
     items.push({ href: `${base}/rooms`, label: 'Rooms', icon: 'rooms', group: 'property' });
+    items.push({ href: `${base}/prices`, label: 'Room prices', icon: 'prices', group: 'property' });
     items.push({ href: `${base}/menu`, label: 'Menu & rates', icon: 'menu', group: 'property' });
   }
 
@@ -256,6 +266,12 @@ function NavIcon({ icon }: { icon: NavItem['icon'] | 'platform' }) {
           <path d="M11.4 7.1h5.2v9.5" />
           <path d="M2.3 16.6h15.4" />
           <path d="M8.1 10.2h.01" />
+        </>
+      )}
+      {icon === 'prices' && (
+        <>
+          <path d="M10.6 2.9h5.5a1 1 0 0 1 1 1v5.5l-7.6 7.6a1.4 1.4 0 0 1-2 0l-4.5-4.5a1.4 1.4 0 0 1 0-2z" />
+          <path d="M13.6 6.4h.01" />
         </>
       )}
       {icon === 'messages' && (

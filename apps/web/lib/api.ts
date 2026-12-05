@@ -153,6 +153,48 @@ export type RateView = {
 };
 
 export type Currency = 'LKR' | 'USD';
+
+/** Consecutive nights at one price, in a quote. */
+export type PriceRun = {
+  from: string;
+  nights: number;
+  amount: number | null;
+  season: { id: string; name: string } | null;
+};
+
+/** What a stay costs in one room at the room prices. */
+export type StayQuote = {
+  currency: Currency;
+  nights: number;
+  /** Minor units; null when some night has no price. */
+  total: number | null;
+  missingNights: number;
+  runs: PriceRun[];
+};
+
+export type RateSeason = {
+  id: string;
+  name: string;
+  /** First night priced. */
+  start: string;
+  /** First night after the season. */
+  end: string;
+  nights: number;
+  rates: { roomId: string; amount: number }[];
+};
+
+export type RoomPrices = {
+  currency: Currency;
+  rooms: { id: string; name: string; nightlyRate: number | null }[];
+  seasons: RateSeason[];
+};
+
+/** What repricing a moved stay did to its bill's room charge. */
+export type BillRepriced = {
+  amount: number;
+  currency: Currency;
+  previous: { amount: number | null; currency: Currency };
+};
 export type PaymentCollector = 'VILLA' | 'CHANNEL';
 export type PaymentMethod = 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'OTHER';
 
@@ -178,6 +220,10 @@ export type Bill = {
     collectedBy: PaymentCollector;
     rate: number | null;
     rateLocked: boolean;
+    /** Worked out from the room prices, and follows the stay when it moves. */
+    fromPrices: boolean;
+    /** The stay at today's room prices; null for a channel's stay. */
+    quote: StayQuote | null;
   };
   lines: {
     id: string;
@@ -609,7 +655,7 @@ export const api = {
       arrival: string;
       departure: string;
       nights: number;
-      rooms: AvailableRoom[];
+      rooms: (AvailableRoom & { price: StayQuote | null })[];
     }>(
       `/businesses/${businessId}/bookings/availability` +
         `?arrival=${encodeURIComponent(arrival)}&departure=${encodeURIComponent(departure)}` +
@@ -652,8 +698,9 @@ export const api = {
    * Changes a stay: any of its room, dates and name; what is left out stays.
    *
    * `changed` is false when the stay already was what was sent.
-   * `billNeedsReview` says the nights changed under a room charge entered for
-   * the old stay. A 409 is a clash (another stay, a block), a checked-in
+   * `billRepriced` is the room charge priced again from the room prices;
+   * `billNeedsReview` says the nights changed under a room charge typed for
+   * the old stay (or the new nights have no price). A 409 is a clash (another stay, a block), a checked-in
    * guest's arrival, a final bill, a channel's stay or a checked-out stay.
    */
   changeBooking: (
@@ -661,7 +708,12 @@ export const api = {
     bookingId: string,
     body: { roomId?: string; arrival?: string; departure?: string; guestName?: string },
   ) =>
-    call<{ booking: Booking; changed: boolean; billNeedsReview: boolean }>(
+    call<{
+      booking: Booking;
+      changed: boolean;
+      billNeedsReview: boolean;
+      billRepriced: BillRepriced | null;
+    }>(
       `/businesses/${businessId}/bookings/${bookingId}`,
       { method: 'PATCH', body },
     ),
@@ -762,13 +814,64 @@ export const api = {
   clearHouseRate: (businessId: string) =>
     call<{ rate: RateView }>(`/businesses/${businessId}/exchange-rate/house`, { method: 'DELETE' }),
 
+  /** Each room's usual nightly price, the currency, and the seasons. */
+  roomPrices: (businessId: string) =>
+    call<{ prices: RoomPrices }>(`/businesses/${businessId}/room-prices`),
+
+  /**
+   * Owner only. Prices are typed amounts ("25000", "180.50"); "" or null
+   * clears one. A 400 carries `detail.errors['room:<id>']` per room.
+   */
+  setRoomPrices: (
+    businessId: string,
+    body: { currency?: Currency; rooms: { roomId: string; nightlyRate: string | null }[] },
+  ) =>
+    call<{ prices: RoomPrices }>(`/businesses/${businessId}/room-prices`, {
+      method: 'PUT',
+      body,
+    }),
+
+  /** Owner only. `end` is the first night after the season. 409 over another season. */
+  createRateSeason: (
+    businessId: string,
+    body: { name: string; start: string; end: string; rates: { roomId: string; amount: string }[] },
+  ) =>
+    call<{ season: RateSeason; prices: RoomPrices }>(
+      `/businesses/${businessId}/room-prices/seasons`,
+      { method: 'POST', body },
+    ),
+
+  updateRateSeason: (
+    businessId: string,
+    seasonId: string,
+    body: { name: string; start: string; end: string; rates: { roomId: string; amount: string }[] },
+  ) =>
+    call<{ season: RateSeason; prices: RoomPrices }>(
+      `/businesses/${businessId}/room-prices/seasons/${seasonId}`,
+      { method: 'PUT', body },
+    ),
+
+  removeRateSeason: (businessId: string, seasonId: string) =>
+    call<{ prices: RoomPrices }>(`/businesses/${businessId}/room-prices/seasons/${seasonId}`, {
+      method: 'DELETE',
+    }),
+
+  /** One room and one stay, priced night by night. */
+  priceQuote: (businessId: string, roomId: string, arrival: string, departure: string) =>
+    call<{ quote: StayQuote }>(
+      `/businesses/${businessId}/room-prices/quote?roomId=${encodeURIComponent(roomId)}` +
+        `&arrival=${encodeURIComponent(arrival)}&departure=${encodeURIComponent(departure)}`,
+    ),
+
   bill: (businessId: string, bookingId: string) =>
     call<{ bill: Bill }>(`/businesses/${businessId}/bookings/${bookingId}/bill`),
 
   setBillRoom: (
     businessId: string,
     bookingId: string,
-    body: { amount?: string | null; currency?: Currency; collectedBy?: PaymentCollector },
+    body:
+      | { amount?: string | null; currency?: Currency; collectedBy?: PaymentCollector }
+      | { usePrices: true },
   ) =>
     call<{ bill: Bill }>(`/businesses/${businessId}/bookings/${bookingId}/bill/room`, {
       method: 'PUT',

@@ -42,23 +42,24 @@ model User {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
-  sessions          Session[]
-  emailTokens       EmailToken[]
-  memberships       Membership[]
-  membershipsIssued Membership[]      @relation("MembershipInvitedBy")
-  bookingsCreated   Booking[]         @relation("BookingCreatedBy")
-  bookingsCancelled Booking[]         @relation("BookingCancelledBy")
-  channelFeedsAdded ChannelFeed[]
-  checkInsRecorded  GuestCheckIn[]    @relation("CheckInRecordedBy")
-  checkInsUpdated   GuestCheckIn[]    @relation("CheckInUpdatedBy")
-  checkOutsRecorded GuestCheckOut[]   @relation("CheckOutRecordedBy")
-  templatesUpdated  MessageTemplate[]
-  messagesSent      GuestMessage[]
-  houseRatesSet     ExchangeRate[]
-  billsFinalized    Bill[]
-  billLinesAdded    BillLine[]
-  paymentsReceived  Payment[]
-  roomBlocksAdded   RoomBlock[]
+  sessions           Session[]
+  emailTokens        EmailToken[]
+  memberships        Membership[]
+  membershipsIssued  Membership[]      @relation("MembershipInvitedBy")
+  bookingsCreated    Booking[]         @relation("BookingCreatedBy")
+  bookingsCancelled  Booking[]         @relation("BookingCancelledBy")
+  channelFeedsAdded  ChannelFeed[]
+  checkInsRecorded   GuestCheckIn[]    @relation("CheckInRecordedBy")
+  checkInsUpdated    GuestCheckIn[]    @relation("CheckInUpdatedBy")
+  checkOutsRecorded  GuestCheckOut[]   @relation("CheckOutRecordedBy")
+  templatesUpdated   MessageTemplate[]
+  messagesSent       GuestMessage[]
+  houseRatesSet      ExchangeRate[]
+  billsFinalized     Bill[]
+  billLinesAdded     BillLine[]
+  paymentsReceived   Payment[]
+  roomBlocksAdded    RoomBlock[]
+  rateSeasonsCreated RateSeason[]
 
   @@map("user")
 }
@@ -151,23 +152,26 @@ model Business {
 
 /// A villa, hotel or restaurant outlet operated by a Business.
 model Property {
-  id         String       @id @default(uuid()) @db.Uuid
-  businessId String       @map("business_id") @db.Uuid
+  id           String       @id @default(uuid()) @db.Uuid
+  businessId   String       @map("business_id") @db.Uuid
   /// Name shown on staff and guest screens.
-  name       String
-  slug       String
-  kind       PropertyKind @default(VILLA)
+  name         String
+  slug         String
+  kind         PropertyKind @default(VILLA)
   /// Town or area, e.g. "Hiriketiya".
-  locality   String?
-  country    String?
-  isActive   Boolean      @default(true) @map("is_active")
-  createdAt  DateTime     @default(now()) @map("created_at")
-  updatedAt  DateTime     @updatedAt @map("updated_at")
+  locality     String?
+  country      String?
+  isActive     Boolean      @default(true) @map("is_active")
+  /// The currency every room price of this villa is in: LKR or USD.
+  rateCurrency String       @default("LKR") @map("rate_currency")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
 
-  business   Business    @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  rooms      Room[]
-  bookings   Booking[]
-  roomBlocks RoomBlock[]
+  business    Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  rooms       Room[]
+  bookings    Booking[]
+  roomBlocks  RoomBlock[]
+  rateSeasons RateSeason[]
 
   @@unique([businessId, slug])
   @@index([businessId])
@@ -197,6 +201,9 @@ model Room {
   /// Written by the column default (two random UUIDs, 64 hex characters),
   /// never by the application.
   icalExportToken String   @unique @default(dbgenerated("(replace((gen_random_uuid())::text, '-'::text, ''::text) || replace((gen_random_uuid())::text, '-'::text, ''::text))")) @map("ical_export_token")
+  /// One night's price, in minor units of the property's rate currency;
+  /// null while the owner has not set it.
+  nightlyRate     Int?     @map("nightly_rate")
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
@@ -204,6 +211,7 @@ model Room {
   bookings     Booking[]
   channelFeeds ChannelFeed[]
   blocks       RoomBlock[]
+  seasonRates  SeasonRate[]
 
   @@index([propertyId])
   @@map("room")
@@ -667,6 +675,43 @@ enum BillStatus {
   @@map("bill_status")
 }
 
+/// A stretch of dates with prices of its own - high season, a festival.
+///
+/// The same half-open pair as a stay: [start_date, end_date) are the nights
+/// it prices. Seasons of one villa never overlap (`rate_season_one_per_night`),
+/// so every night has at most one season and a price is never ambiguous. A
+/// room without a price in the season keeps its usual one.
+model RateSeason {
+  id              String   @id @default(uuid()) @db.Uuid
+  propertyId      String   @map("property_id") @db.Uuid
+  name            String
+  startDate       DateTime @map("start_date") @db.Date
+  endDate         DateTime @map("end_date") @db.Date
+  createdByUserId String?  @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  property  Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  createdBy User?        @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  rates     SeasonRate[]
+
+  @@index([propertyId, startDate])
+  @@map("rate_season")
+}
+
+/// One room's nightly price in one season, in the property's rate currency.
+model SeasonRate {
+  seasonId String @map("season_id") @db.Uuid
+  roomId   String @map("room_id") @db.Uuid
+  amount   Int
+
+  season RateSeason @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+  room   Room       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@id([seasonId, roomId])
+  @@map("season_rate")
+}
+
 /// One foreign currency's rate for a business, in ten-thousandths of a rupee
 /// per unit (298.5 is 2985000). The house rate, while set, wins over the
 /// market rate the API fetches.
@@ -715,6 +760,9 @@ model Bill {
   businessId        String           @map("business_id") @db.Uuid
   roomAmount        Int?             @map("room_amount")
   roomCurrency      String           @default("LKR") @map("room_currency")
+  /// The room charge was worked out from the room prices, so it follows the
+  /// stay when its dates or room change. Typing an amount clears it.
+  roomFromPrices    Boolean          @default(false) @map("room_from_prices")
   collectedBy       PaymentCollector @default(VILLA) @map("collected_by")
   status            BillStatus       @default(OPEN)
   invoiceNumber     String?          @map("invoice_number")

@@ -33,6 +33,11 @@ export type Context =
   | 'cancel-booking'
   | 'block-room'
   | 'change-booking'
+  | 'room-prices'
+  | 'save-prices'
+  | 'save-season'
+  | 'remove-season'
+  | 'price-quote'
   | 'unblock-room'
   | 'check-in'
   | 'bill'
@@ -73,6 +78,11 @@ const FALLBACK: Record<Context, string> = {
   'cancel-booking': 'We could not cancel that booking just now. Please try again in a moment.',
   'block-room': 'We could not block those nights just now. Please try again in a moment.',
   'change-booking': 'We could not change that stay just now. Nothing was changed: try again in a moment.',
+  'room-prices': 'We could not load the room prices just now.',
+  'save-prices': 'We could not save the prices just now. Nothing was changed: try again in a moment.',
+  'save-season': 'We could not save that season just now. Nothing was changed: try again in a moment.',
+  'remove-season': 'We could not remove that season just now. Please try again in a moment.',
+  'price-quote': 'We could not work out the price just now.',
   'unblock-room': 'We could not put the room back on sale just now. Please try again in a moment.',
   templates: 'We could not load the message wording just now.',
   'save-template':

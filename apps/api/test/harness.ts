@@ -36,6 +36,8 @@ const TABLES = [
   'guest_check_out',
   'guest_check_in',
   'room_block',
+  'season_rate',
+  'rate_season',
   'booking',
   'channel_feed',
   'invitation',

@@ -7,6 +7,7 @@ import { WhatsAppSheet } from '../whatsapp-sheet';
 import { BillSheet } from '../bill-sheet';
 import { EditStaySheet } from '../edit-stay-sheet';
 import { stayChanges } from '@/lib/calendar';
+import { priceText, quoteSummary, repricedText } from '@/lib/prices';
 import { WhatsAppIcon } from '../../../components/sheet';
 import { errorsFrom } from '@/lib/check-in';
 import { formatPhone, normalizePhone, PHONE_HINT } from '@/lib/whatsapp';
@@ -31,6 +32,7 @@ import { canManageBookings, hasRooms, useWorkspace } from '../../../components/w
 import {
   api,
   type AvailableRoom,
+  type StayQuote,
   type Booking,
   type BookingSource,
   type MessageKind,
@@ -96,7 +98,7 @@ type Availability =
       kind: 'ready';
       arrival: string;
       departure: string;
-      rooms: AvailableRoom[];
+      rooms: (AvailableRoom & { price: StayQuote | null })[];
     }
   | { kind: 'failed'; message: string };
 
@@ -497,6 +499,12 @@ function BookingsScreen() {
       const via = isChannelSource(booking.source)
         ? ` Recorded as a ${sourceLabel(booking.source)} booking.`
         : '';
+      // A direct stay's bill starts with its room charge from the prices.
+      const quoted = availability.rooms.find((room) => room.id === booking.roomId)?.price;
+      const charge =
+        !duplicate && !isChannelSource(booking.source) && quoted && quoted.total !== null
+          ? ` Room charge ${priceText(quoted.total, quoted.currency)} is on the bill.`
+          : '';
 
       setJustBooked(booking.guestPhone ? booking : null);
       setSaved(
@@ -504,7 +512,7 @@ function BookingsScreen() {
           ? `${booking.guestName} was already booked into ${booking.roomName} from ` +
               `${formatStayDate(booking.arrival)}. It is on the list below.${via}`
           : `${booking.guestName} is booked into ${booking.roomName} from ` +
-              `${formatStayDate(booking.arrival)} to ${formatStayDate(booking.departure)}.${via}`,
+              `${formatStayDate(booking.arrival)} to ${formatStayDate(booking.departure)}.${via}${charge}`,
       );
 
       const next = await load();
@@ -761,7 +769,11 @@ function BookingsScreen() {
                 </legend>
 
                 <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {availability.rooms.map((room) => (
+                  {availability.rooms.map((room) => {
+                    // Room prices price a direct stay; a channel prices its own.
+                    const price =
+                      room.price && !isChannelSource(source) ? quoteSummary(room.price) : null;
+                    return (
                     <label
                       key={room.id}
                       className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors has-focus-visible:ring-2 has-focus-visible:ring-lagoon/40 ${
@@ -784,11 +796,27 @@ function BookingsScreen() {
                         }}
                         className="size-4 shrink-0 accent-lagoon"
                       />
-                      <span className="min-w-0 text-[0.9375rem] font-medium text-ink break-anywhere">
-                        {room.name}
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[0.9375rem] font-medium text-ink break-anywhere">
+                          {room.name}
+                        </span>
+                        {price && (
+                          <span data-room-price="" className="mt-0.5 block text-xs leading-snug text-ink-soft">
+                            <span
+                              className={`font-semibold tabular-nums ${
+                                room.price?.total === null ? '' : 'text-ink'
+                              }`}
+                            >
+                              {price.total}
+                            </span>
+                            {' · '}
+                            {price.detail}
+                          </span>
+                        )}
                       </span>
                     </label>
-                  ))}
+                    );
+                  })}
                 </div>
               </fieldset>
 
@@ -1349,11 +1377,12 @@ function BookingList({
           booking={editing}
           today={today}
           onClose={closeEditing}
-          onSaved={(next, billNeedsReview) => {
+          onSaved={(next, billNeedsReview, billRepriced) => {
             setEditing(null);
             void onChanged(
               `${next.guestName}'s stay is now in ${next.roomName}, ` +
                 `${formatStayDate(next.arrival)} to ${formatStayDate(next.departure)}.` +
+                repricedText(billRepriced) +
                 (billNeedsReview
                   ? ' The nights changed, so check the room charge on the bill.'
                   : ''),

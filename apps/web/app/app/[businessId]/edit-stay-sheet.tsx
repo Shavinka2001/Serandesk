@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Sheet } from "../../components/sheet";
 import { Button, Field, Notice } from "../../components/ui";
-import { api, type Booking, type Room } from "@/lib/api";
+import { api, type BillRepriced, type Booking, type Room } from "@/lib/api";
 import { addDays, daysBetween, isIsoDate, stayChanges } from "@/lib/calendar";
 import {
   formatStayDate,
@@ -49,7 +49,11 @@ export function EditStaySheet({
   today: string;
   onClose: () => void;
   /** Saved: the stay as it now is, and whether its bill wants a look. */
-  onSaved: (booking: Booking, billNeedsReview: boolean) => void;
+  onSaved: (
+    booking: Booking,
+    billNeedsReview: boolean,
+    billRepriced: BillRepriced | null,
+  ) => void;
 }) {
   const titleId = useId();
   const formId = useId();
@@ -159,7 +163,11 @@ export function EditStaySheet({
     setSaving(false);
 
     if (result.ok) {
-      onSaved(result.data.booking, result.data.billNeedsReview);
+      onSaved(
+        result.data.booking,
+        result.data.billNeedsReview,
+        result.data.billRepriced,
+      );
       return;
     }
     const failure = result as ApiFailure;

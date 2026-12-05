@@ -346,10 +346,30 @@ Rules that the API enforces, not the interface:
     and the screen reads the calendar again. A checked-in guest keeps the
     arrival date but may change room or departure; a stay from a channel,
     a checked-out guest, a stay already over or one with a final bill is
-    not changed. When the number of nights changes on a bill that already
-    has a room charge, the message says to check it, because that charge
-    is typed by hand.
+    not changed. A room charge worked out from the room prices is priced
+    again for the new room and nights, and the message says from what to
+    what. One typed by hand is left alone, and the message says to check it
+    when the number of nights changed.
   - Dragging is for the mouse; on a phone the sheet does the same.
+- **Room prices.** **Room prices** in the sidebar holds what a night costs in
+  each room, in rupees or dollars for the whole villa, and seasons (high
+  season, holidays) that price some nights differently. The Owner sets them;
+  everyone else reads them.
+  - A season has a name, a first and a last night, and a price for any of
+    the rooms; a room left out keeps its usual price. **Fill in** sets every
+    room from its usual price plus or minus a percentage. Seasons never
+    share a night: an overlap is refused naming the other season, and the
+    database holds the rule too (`rate_season_one_per_night`).
+  - **Price a stay** answers the guest on the phone: a room and dates, the
+    total, and each run of nights at one price.
+  - The new-booking form shows each free room's total for the stay. A
+    direct booking's bill starts with that room charge, marked "From room
+    prices", and keeps it when the prices change later. A channel's stay is
+    priced by the channel and starts empty as before; a night with no price
+    leaves the charge for the desk to type.
+  - On the bill, a charge from the prices shows how it was worked out, and
+    follows the stay when its dates or room change. Typing a charge makes it
+    the desk's own; **Use room prices** puts it back.
 - **Room blocks.** A room is taken off sale without a guest - maintenance,
   the owner's use, or something else with a note - from the calendar's
   chosen nights or its **Block nights** button. Owner and Reception both may.
@@ -484,7 +504,7 @@ Rules that the API enforces, not the interface:
 | `POST /api/businesses/:businessId/room-blocks` | Owner or Reception. `{ roomId, start, end, reason, note?, requestKey }` takes `[start, end)` off sale; `reason` is `MAINTENANCE`, `OWNER_USE` or `OTHER` (which needs a note). 409 over a guest or another block. |
 | `DELETE /api/businesses/:businessId/room-blocks/:blockId` | Owner or Reception. Puts the room back on sale: `deleted` for a block still to come, `ended` (today) for one under way; 409 when already over. |
 | `POST /api/businesses/:businessId/bookings` | Member of that business: Owner or Reception |
-| `PATCH /api/businesses/:businessId/bookings/:bookingId` | Owner or Reception. `{ roomId?, arrival?, departure?, guestName? }` changes a stay; returns `{ booking, changed, billNeedsReview }`. 409 over a guest or a block, for a channel's stay, a checked-out guest, a final bill, or a checked-in guest's arrival. |
+| `PATCH /api/businesses/:businessId/bookings/:bookingId` | Owner or Reception. `{ roomId?, arrival?, departure?, guestName? }` changes a stay; returns `{ booking, changed, billNeedsReview, billRepriced }`. 409 over a guest or a block, for a channel's stay, a checked-out guest, a final bill, or a checked-in guest's arrival. |
 | `POST /api/businesses/:businessId/bookings/:bookingId/cancel` | Member of that business: Owner or Reception |
 | `GET /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. The stay and its check-in record (`null` until then). |
 | `PUT /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. Checks in, or corrects the record. |
@@ -503,7 +523,11 @@ Rules that the API enforces, not the interface:
 | `GET /api/businesses/:businessId/exchange-rate` | Member. The USD rate bills use, fetched again when over 6 hours old. |
 | `POST .../exchange-rate/refresh` · `PUT` · `DELETE .../exchange-rate/house` | Owner. Fetches the market rate now; sets or clears the house rate. |
 | `GET /api/businesses/:businessId/bookings/:bookingId/bill` | Owner or Reception. The stay's bill, made on first read. |
-| `PUT .../bill/room` · `POST .../bill/lines` · `DELETE .../bill/lines/:lineId` | Owner or Reception, while the bill is open. |
+| `PUT .../bill/room` · `POST .../bill/lines` · `DELETE .../bill/lines/:lineId` | Owner or Reception, while the bill is open. `PUT .../bill/room` takes `{ amount?, currency?, collectedBy? }`, or `{ usePrices: true }` to price the room charge from the room prices (409 when a night has no price). |
+| `GET /api/businesses/:businessId/room-prices` | Member of that business. The currency, each room's `nightlyRate`, and the seasons with their prices. |
+| `PUT /api/businesses/:businessId/room-prices` | Owner. `{ currency?, rooms: [{ roomId, nightlyRate }] }`; null clears a price. Every price is checked before any is saved; a 400 names each room (`room:<id>`). |
+| `POST` · `PUT /api/businesses/:businessId/room-prices/seasons[/:seasonId]` · `DELETE …/seasons/:seasonId` | Owner. `{ name, start, end, rates: [{ roomId, amount }] }`, `end` the first night after; at most 366 nights; 409 over another season. |
+| `GET /api/businesses/:businessId/room-prices/quote?roomId=&arrival=&departure=` | Member of that business. One room and stay, priced night by night: `{ currency, nights, total, missingNights, runs }`. The availability search carries the same `price` for each free room. |
 | `POST .../bill/payments` · `DELETE .../bill/payments/:paymentId` | Owner or Reception. Removing a payment only while open. |
 | `POST .../bill/finalize` | Owner or Reception. Numbers and fixes the bill. |
 | `POST .../bill/reopen` | Owner |
@@ -583,7 +607,16 @@ Changing a stay (`booking-changes.e2e-spec.ts`) covers moving room, dates and
 name, an unchanged request, a clash with a guest or a block and a turnover,
 two desks racing for one room, a checked-in guest, past and ended stays,
 cancelled, channel, checked-out and final-bill stays, the bill review flag,
-validation, roles, and availability leaving the stay itself out. The web app's calendar arithmetic has
+validation, roles, and availability leaving the stay itself out. Room
+prices (`room-prices.e2e-spec.ts`) cover setting and clearing prices with
+every one checked first, seasons that may touch but not overlap, their
+shape, editing and removing, quotes across a season's edges and with
+unpriced nights, the availability search's prices, a direct stay's bill
+priced at booking and kept when prices change, a channel's stay left alone,
+the guest's bill showing the charge but not the arithmetic, repricing a
+moved stay until a charge is typed, **Use room prices**, and roles. The
+pricing arithmetic has unit tests in `apps/api/src/billing/pricing.spec.ts`
+and `apps/web/lib/prices.test.ts`. The web app's calendar arithmetic has
 unit tests in `apps/web/lib/calendar.test.ts` (`npm test --workspace @serandesk/web`). Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
@@ -649,9 +682,10 @@ rename, no removal and no per-room detail screen yet.
 Bookings stop at manual creation, changing dates, room and name,
 cancellation, availability, the upcoming list, the front desk day, check-in
 and check-out. An early check-out keeps the booked nights held unless the
-departure is changed first; a changed stay's room charge is not repriced
-(the message says to check it). There are
-no rate plans, no guest profile carried between stays, no document scan
+departure is changed first. Room prices are one price per room per night:
+there are no rate plans (non-refundable, breakfast or not), no minimum
+stays, no per-guest pricing, no discounts, and nothing is pushed to the
+channels. There is no guest profile carried between stays, no document scan
 or photo, and no
 drag-to-move on a touch screen (the stay's sheet changes it there), and a block's dates are not edited in place (end it and block again). Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
 it is the shift, not a diary. A turnover is shown, not tracked - there is no

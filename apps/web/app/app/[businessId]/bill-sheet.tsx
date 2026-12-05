@@ -21,6 +21,7 @@ import {
   toLkr,
 } from '@/lib/billing';
 import { errorsFrom, formatCheckedIn } from '@/lib/check-in';
+import { priceText, runText } from '@/lib/prices';
 import {
   formatStayDate,
   friendly,
@@ -450,6 +451,24 @@ function RoomCharge({
   const rate = bill.room.rate;
   const inRupees = total !== null && currency === 'USD' ? toLkr(total, 'USD', rate) : null;
   const channel = sourceLabel(booking.source);
+  const quote = bill.room.quote;
+  const [pricing, setPricing] = useState(false);
+
+  /** Puts the charge back on the room prices: worked out, and following the stay. */
+  async function applyPrices() {
+    setPricing(true);
+    setError(null);
+    const result = await api.setBillRoom(businessId, booking.id, { usePrices: true });
+    setPricing(false);
+    if (result.ok) {
+      onBill(result.data.bill);
+      setBasis('TOTAL');
+      setCurrency(result.data.bill.room.currency);
+      setAmount(amountInput(result.data.bill.room.amount));
+      return;
+    }
+    onFailed(result as ApiFailure, setError);
+  }
 
   async function save() {
     if (amount.trim() && typed === null) {
@@ -501,6 +520,59 @@ function RoomCharge({
           ]}
         />
       </div>
+
+      {quote && (
+        <div
+          data-room-prices=""
+          className={`rounded-xl px-3.5 py-3 text-sm ${
+            bill.room.fromPrices ? 'bg-lagoon/8' : 'border border-sand-deep bg-sand-soft/60'
+          }`}
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <p className="font-medium text-ink">
+              {bill.room.fromPrices ? 'From room prices' : 'At room prices'}
+              {quote.total !== null && (
+                <span className="ml-2 tabular-nums">{priceText(quote.total, quote.currency)}</span>
+              )}
+            </p>
+            {!locked &&
+              quote.total !== null &&
+              (!bill.room.fromPrices ||
+                quote.total !== bill.room.amount ||
+                quote.currency !== bill.room.currency) && (
+                <SmallButton pending={pricing} onClick={() => void applyPrices()}>
+                  {bill.room.fromPrices ? 'Use today’s prices' : 'Use room prices'}
+                </SmallButton>
+              )}
+          </div>
+          <ul className="mt-1 flex flex-col gap-0.5 text-xs text-ink-soft">
+            {quote.runs.map((run) => (
+              <li key={run.from} className={run.amount === null ? 'text-rust' : ''}>
+                {runText(run, quote.currency)}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1.5 text-xs text-ink-soft">
+            {quote.total === null ? (
+              <>
+                Some nights have no price.{' '}
+                <Link href={`/app/${businessId}/prices`} className="underline underline-offset-2">
+                  Set them under Room prices
+                </Link>
+                , or type the charge.
+              </>
+            ) : bill.room.fromPrices ? (
+              quote.total !== bill.room.amount ? (
+                'The prices changed after this stay was booked; the charge keeps what the guest was quoted.'
+              ) : (
+                'Follows the stay if its dates or room change. Typing a charge makes it yours.'
+              )
+            ) : (
+              'This charge was typed, so it stays as it is when the stay changes.'
+            )}
+          </p>
+        </div>
+      )}
 
       <form
         noValidate

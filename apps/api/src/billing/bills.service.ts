@@ -22,6 +22,8 @@ import { fieldError } from '../common/field-error.js';
 import { CURRENCIES, formatMoney, parseAmount, toLkr, type Currency } from '../common/money.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ExchangeRateService } from './exchange-rate.service.js';
+import { RoomPricesService } from './room-prices.service.js';
+import type { StayQuote } from './pricing.js';
 import type { AuthUser } from '../auth/auth.types.js';
 
 export const PAYMENT_METHODS = [
@@ -30,21 +32,6 @@ export const PAYMENT_METHODS = [
   PaymentMethod.BANK_TRANSFER,
   PaymentMethod.OTHER,
 ] as const;
-
-/** Channels that take the guest's money themselves and pay the villa out. */
-const CHANNEL_COLLECTS: BookingSource[] = [
-  BookingSource.AIRBNB,
-  BookingSource.AGODA,
-  BookingSource.EXPEDIA,
-];
-
-/** Channels that quote the villa in US dollars. */
-const QUOTED_IN_DOLLARS: BookingSource[] = [
-  BookingSource.BOOKING_COM,
-  BookingSource.AIRBNB,
-  BookingSource.AGODA,
-  BookingSource.EXPEDIA,
-];
 
 export type BillTotals = {
   /** The room charge in rupee cents; null while it is unknown. */
@@ -75,6 +62,16 @@ export type BillView = {
     rate: number | null;
     /** True once the bill has been finalised at that rate. */
     rateLocked: boolean;
+    /**
+     * The charge was worked out from the room prices, and follows the stay
+     * when its dates or room change. False once someone typed their own.
+     */
+    fromPrices: boolean;
+    /**
+     * What the stay costs at the room prices now, night by night, for a
+     * direct stay; null for a channel's, which the channel prices.
+     */
+    quote: StayQuote | null;
   };
   lines: {
     id: string;
@@ -150,6 +147,7 @@ export class BillsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly rates: ExchangeRateService,
+    private readonly prices: RoomPricesService,
   ) {}
 
   /** The stay's bill, started with sensible defaults the first time it is asked for. */
@@ -188,6 +186,12 @@ export class BillsService {
       else errors.currency = 'Choose rupees (LKR) or US dollars (USD).';
     }
 
+    // "Use the room prices": the charge is worked out, not typed.
+    const usePrices = source.usePrices === true;
+    if (usePrices && (source.amount !== undefined || source.currency !== undefined)) {
+      errors.amount = 'Either type the room charge or use the room prices, not both.';
+    }
+
     let collectedBy: PaymentCollector | undefined;
     if (source.collectedBy !== undefined) {
       const raw = typeof source.collectedBy === 'string' ? source.collectedBy.trim().toUpperCase() : '';
@@ -202,12 +206,30 @@ export class BillsService {
 
     await this.prisma.$transaction(async (tx) => {
       await this.lockOpen(tx, stay);
+      let priced: StayQuote | null = null;
+      if (usePrices) {
+        priced = await this.quoteFor(stay.id, tx);
+        if (!priced || priced.total === null) {
+          const missing = priced?.missingNights ?? 0;
+          throw new ConflictException(
+            `This room has no price for ${missing} ${missing === 1 ? 'night' : 'nights'} of the stay. ` +
+              'Set it under Room prices, or type the room charge.',
+          );
+        }
+      }
+      // A charge typed by hand is the desk's own, and no longer follows the
+      // room prices when the stay moves.
+      const typed = amount !== undefined || currency !== undefined;
       await tx.bill.update({
         where: { bookingId: stay.id },
         data: {
           ...(amount !== undefined ? { roomAmount: amount } : {}),
           ...(currency !== undefined ? { roomCurrency: currency } : {}),
           ...(collectedBy !== undefined ? { collectedBy } : {}),
+          ...(typed ? { roomFromPrices: false } : {}),
+          ...(priced
+            ? { roomAmount: priced.total, roomCurrency: priced.currency, roomFromPrices: true }
+            : {}),
         },
       });
     });
@@ -633,7 +655,15 @@ export class BillsService {
       status: bill.status,
       invoiceNumber: bill.invoiceNumber,
       finalizedAt: bill.finalizedAt,
-      room: bill.room,
+      // What the guest was charged, not how the desk worked it out: today's
+      // room prices are the villa's business, not part of this bill.
+      room: {
+        amount: bill.room.amount,
+        currency: bill.room.currency,
+        collectedBy: bill.room.collectedBy,
+        rate: bill.room.rate,
+        rateLocked: bill.room.rateLocked,
+      },
       lines: bill.lines.map(({ description, unitPrice, quantity, total }) => ({
         description,
         unitPrice,
@@ -653,23 +683,51 @@ export class BillsService {
       include: BILL_INCLUDE,
     });
     const liveRate = row.lockedRate ?? (await this.rates.effective(row.businessId, client));
-    return toView(row, liveRate);
+    return toView(row, liveRate, await this.quoteFor(bookingId, client));
   }
 
-  /** Starts the stay's bill if it has none, with defaults from where it came from. */
+  /** The stay as booked now, priced at the room prices; null for a channel's stay. */
+  private async quoteFor(
+    bookingId: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<StayQuote | null> {
+    const booking = await client.booking.findUniqueOrThrow({
+      where: { id: bookingId },
+      select: { propertyId: true, roomId: true, source: true, arrivalDate: true, departureDate: true },
+    });
+    if (booking.source !== BookingSource.DIRECT) return null;
+    const quotes = await this.prices.quoteRooms(
+      client,
+      booking.propertyId,
+      [booking.roomId],
+      toIsoDate(booking.arrivalDate),
+      toIsoDate(booking.departureDate),
+    );
+    return quotes.get(booking.roomId) ?? null;
+  }
+
+  /**
+   * Starts the stay's bill if it has none, with defaults from where it came
+   * from - and, for a direct stay, its room charge from the room prices.
+   */
   private async ensure(stay: BillStay): Promise<void> {
-    await this.prisma.bill.createMany({
-      data: [
-        {
-          bookingId: stay.id,
-          businessId: stay.businessId,
-          roomCurrency: QUOTED_IN_DOLLARS.includes(stay.source) ? 'USD' : 'LKR',
-          collectedBy: CHANNEL_COLLECTS.includes(stay.source)
-            ? PaymentCollector.CHANNEL
-            : PaymentCollector.VILLA,
-        },
-      ],
-      skipDuplicates: true,
+    const exists = await this.prisma.bill.findUnique({
+      where: { bookingId: stay.id },
+      select: { bookingId: true },
+    });
+    if (exists) return;
+    const booking = await this.prisma.booking.findUniqueOrThrow({
+      where: { id: stay.id },
+      select: { propertyId: true, roomId: true, arrivalDate: true, departureDate: true },
+    });
+    await this.prices.startBill(this.prisma, {
+      id: stay.id,
+      businessId: stay.businessId,
+      propertyId: booking.propertyId,
+      roomId: booking.roomId,
+      source: stay.source,
+      arrival: toIsoDate(booking.arrivalDate),
+      departure: toIsoDate(booking.departureDate),
     });
   }
 
@@ -738,7 +796,7 @@ export class BillsService {
   }
 }
 
-function toView(row: BillRow, rate: number | null): BillView {
+function toView(row: BillRow, rate: number | null, quote: StayQuote | null): BillView {
   const currency = row.roomCurrency as Currency;
   const room = row.roomAmount === null ? null : toLkr(row.roomAmount, currency, rate);
   const extras = row.lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
@@ -775,6 +833,8 @@ function toView(row: BillRow, rate: number | null): BillView {
       collectedBy: row.collectedBy,
       rate: currency === 'USD' ? rate : null,
       rateLocked: currency === 'USD' && row.lockedRate !== null,
+      fromPrices: row.roomFromPrices,
+      quote,
     },
     lines: row.lines.map((line) => ({
       id: line.id,

@@ -190,6 +190,15 @@ export class BusinessPolicy {
     return membership?.role === MembershipRole.OWNER;
   }
 
+  /**
+   * Only an Owner sets what a night costs: room prices and seasons. Everyone
+   * reads them, through `viewBookings`, because the desk quotes from them.
+   */
+  async managePrices(user: AuthUser | null, businessId: string): Promise<boolean> {
+    const membership = await this.activeMembership(user, businessId);
+    return membership?.role === MembershipRole.OWNER;
+  }
+
   /** Only an Owner sets the house dollar rate or asks for the market one. */
   async manageRates(user: AuthUser | null, businessId: string): Promise<boolean> {
     const membership = await this.activeMembership(user, businessId);

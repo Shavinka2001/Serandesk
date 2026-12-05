@@ -25,6 +25,9 @@ import {
 } from '../common/dates.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
+import { RoomPricesService, type Repriced } from '../billing/room-prices.service.js';
+import type { StayQuote } from '../billing/pricing.js';
+import type { Currency } from '../common/money.js';
 import { BLOCK_INCLUDE, toBlockSummary, type RoomBlockSummary } from './room-blocks.service.js';
 import {
   blockedSentence,
@@ -41,6 +44,9 @@ export type AvailableRoom = {
   id: string;
   name: string;
 };
+
+/** A free room with what the stay would cost in it at the room prices. */
+export type PricedRoom = AvailableRoom & { price: StayQuote | null };
 
 /** One saved stay, as every booking response carries it. */
 export type BookingSummary = {
@@ -140,6 +146,7 @@ export class BookingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly prices: RoomPricesService,
   ) {}
 
   /**
@@ -364,7 +371,7 @@ export class BookingsService {
     arrival: IsoDate;
     departure: IsoDate;
     nights: number;
-    rooms: AvailableRoom[];
+    rooms: PricedRoom[];
   }> {
     const business = await this.requireVillaBusiness(businessId);
     this.requireStay(arrival, departure);
@@ -394,14 +401,34 @@ export class BookingsService {
       // The order the rooms screen uses, so staff read one list of rooms in
       // one order throughout the product.
       orderBy: { createdAt: 'asc' },
-      select: { id: true, name: true },
+      select: { id: true, name: true, propertyId: true },
     });
+
+    // What each would cost, so the desk can quote while it chooses. One
+    // villa per business today, but the rooms say which property they are in.
+    const quotes = new Map<string, StayQuote>();
+    for (const propertyId of new Set(rooms.map((room) => room.propertyId))) {
+      const ids = rooms.filter((room) => room.propertyId === propertyId).map((room) => room.id);
+      for (const [id, quote] of await this.prices.quoteRooms(
+        this.prisma,
+        propertyId,
+        ids,
+        arrival,
+        departure,
+      )) {
+        quotes.set(id, quote);
+      }
+    }
 
     return {
       arrival,
       departure,
       nights: nightsBetween(arrival, departure),
-      rooms,
+      rooms: rooms.map((room) => ({
+        id: room.id,
+        name: room.name,
+        price: quotes.get(room.id) ?? null,
+      })),
     };
   }
 
@@ -515,6 +542,21 @@ export class BookingsService {
         // Nothing was added: another copy of this same submission got there
         // first. Its booking is the answer, read outside this transaction.
         if (inserted === 0) throw new AlreadySubmitted();
+
+        // A direct stay's bill starts now, priced at today's room prices: the
+        // price the guest was quoted is the one kept, whatever the prices
+        // say later.
+        if (input.source === BookingSource.DIRECT) {
+          await this.prices.startBill(tx, {
+            id,
+            businessId: business.id,
+            propertyId: room.propertyId,
+            roomId: room.id,
+            source: input.source,
+            arrival: input.arrival,
+            departure: input.departure,
+          });
+        }
 
         await this.audit.record(
           {
@@ -714,9 +756,13 @@ export class BookingsService {
    * seen or waits.
    *
    * Sending what the stay already is changes nothing and is not an error:
-   * `changed` is false. `billNeedsReview` is true when the number of nights
-   * changed and the bill already carries a room charge, which was entered
-   * for the whole stay and is not recalculated here.
+   * `changed` is false.
+   *
+   * A room charge worked out from the room prices follows the stay: it is
+   * priced again for the new room and nights, and `billRepriced` says from
+   * what to what. `billNeedsReview` is true when the number of nights changed
+   * and the bill carries a charge that was typed for the whole stay (or the
+   * new nights have no price), which is not recalculated here.
    */
   async change(
     actor: AuthUser,
@@ -727,6 +773,7 @@ export class BookingsService {
     booking: BookingSummary;
     changed: boolean;
     billNeedsReview: boolean;
+    billRepriced: Repriced | null;
   }> {
     const business = await this.requireVillaBusiness(businessId);
     const today = todayInZone(business.timezone);
@@ -759,7 +806,11 @@ export class BookingsService {
       throw new Refused();
     };
 
-    let outcome: { changed: boolean; billNeedsReview: boolean };
+    let outcome: {
+      changed: boolean;
+      billNeedsReview: boolean;
+      billRepriced: Repriced | null;
+    };
     try {
       outcome = await this.prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT 1 FROM "booking" WHERE "id" = ${found.id}::uuid FOR UPDATE`;
@@ -791,11 +842,14 @@ export class BookingsService {
               status: string;
               invoice_number: string | null;
               room_amount: number | null;
+              room_currency: string;
+              room_from_prices: boolean;
             }[]
           >`
-            SELECT "status", "invoice_number", "room_amount" FROM "bill"
+            SELECT "status", "invoice_number", "room_amount", "room_currency", "room_from_prices"
+            FROM "bill"
             WHERE "booking_id" = ${found.id}::uuid
-            FOR SHARE
+            FOR UPDATE
           `
         )[0];
 
@@ -820,7 +874,7 @@ export class BookingsService {
           name: next.guestName !== was.guestName,
         };
         if (!moved.room && !moved.arrival && !moved.departure && !moved.name) {
-          return { changed: false, billNeedsReview: false };
+          return { changed: false, billNeedsReview: false, billRepriced: null };
         }
 
         if (current.status !== BookingStatus.CONFIRMED) {
@@ -925,10 +979,42 @@ export class BookingsService {
         const nightsChanged =
           nightsBetween(was.arrival, was.departure) !==
           nightsBetween(next.arrival, next.departure);
+
+        // A room charge worked out from the room prices follows the stay; one
+        // typed by hand is left for a person to look at.
+        let billRepriced: Repriced | null = null;
+        let followed = false;
+        if (bill && nightsMoved && bill.room_from_prices) {
+          const result = await this.prices.reprice(
+            tx,
+            {
+              id: current.id,
+              businessId: business.id,
+              propertyId: current.propertyId,
+              roomId: next.roomId,
+              source: current.source,
+              arrival: next.arrival,
+              departure: next.departure,
+            },
+            {
+              roomAmount: bill.room_amount,
+              roomCurrency: bill.room_currency as Currency,
+            },
+          );
+          if (result === 'unpriced') followed = false;
+          else {
+            followed = true;
+            billRepriced = result === 'unchanged' ? null : result;
+          }
+        }
         return {
           changed: true,
           billNeedsReview:
-            nightsChanged && bill !== undefined && bill.room_amount !== null,
+            !followed &&
+            nightsChanged &&
+            bill !== undefined &&
+            bill.room_amount !== null,
+          billRepriced,
         };
       });
     } catch (error) {

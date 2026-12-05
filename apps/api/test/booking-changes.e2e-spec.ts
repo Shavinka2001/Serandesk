@@ -470,15 +470,17 @@ describe('changing a stay', () => {
       '2027-06-20',
       '2027-06-22',
     );
-    await ctx.prisma.bill.create({
-      data: {
-        bookingId: billed.id,
-        businessId: villa.businessId,
-        roomAmount: 5_400_000,
-        status: 'FINAL',
-        invoiceNumber: 'INV-0007',
-        finalizedAt: new Date(),
-      },
+    // A direct booking opens its bill as it is made; finalise that one.
+    const final = {
+      roomAmount: 5_400_000,
+      status: 'FINAL' as const,
+      invoiceNumber: 'INV-0007',
+      finalizedAt: new Date(),
+    };
+    await ctx.prisma.bill.upsert({
+      where: { bookingId: billed.id },
+      create: { bookingId: billed.id, businessId: villa.businessId, ...final },
+      update: final,
     });
     const f = await villa.client.patch(stayOf(villa.businessId, billed.id), {
       departure: '2027-06-23',
@@ -525,12 +527,15 @@ describe('changing a stay', () => {
       '2027-07-01',
       '2027-07-04',
     );
-    await ctx.prisma.bill.create({
-      data: {
+    // A room charge typed by hand, on the bill the booking opened.
+    await ctx.prisma.bill.upsert({
+      where: { bookingId: stay.id },
+      create: {
         bookingId: stay.id,
         businessId: villa.businessId,
         roomAmount: 5_400_000,
       },
+      update: { roomAmount: 5_400_000, roomFromPrices: false },
     });
 
     const sameNights = await villa.client.patch(

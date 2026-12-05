@@ -25,6 +25,7 @@ import {
   type ToastMessage,
 } from "./blocks";
 import { MoveBar, StayShadow } from "./moves";
+import { repricedText } from "@/lib/prices";
 import {
   ButtonLink,
   EmptyState,
@@ -42,6 +43,7 @@ import {
 import {
   api,
   type AvailableRoom,
+  type BillRepriced,
   type Booking,
   type MessageKind,
   type RoomBlock,
@@ -437,11 +439,17 @@ export default function CalendarPage() {
 
   /** A stay changed: said, with a way to put it back as it was. */
   const stayChanged = useCallback(
-    (before: Booking, after: Booking, billNeedsReview: boolean) => {
+    (
+      before: Booking,
+      after: Booking,
+      billNeedsReview: boolean,
+      billRepriced: BillRepriced | null = null,
+    ) => {
       const where =
         after.roomId !== before.roomId ? `${after.roomName}, ` : "";
       say(
         `${after.guestName}: ${where}${stayRange(after.arrival, after.departure)}.` +
+          repricedText(billRepriced) +
           (billNeedsReview
             ? " The nights changed, so check the room charge on the bill."
             : ""),
@@ -491,7 +499,12 @@ export default function CalendarPage() {
     if (result.ok) {
       setProposal(null);
       applyBooking(result.data.booking);
-      stayChanged(booking, result.data.booking, result.data.billNeedsReview);
+      stayChanged(
+        booking,
+        result.data.booking,
+        result.data.billNeedsReview,
+        result.data.billRepriced,
+      );
       return;
     }
     // Someone else got there first, most likely: show what is there now.
@@ -752,11 +765,11 @@ export default function CalendarPage() {
           booking={open.booking}
           today={today}
           onClose={() => setOpen({ sheet: "stay", booking: open.booking })}
-          onSaved={(after, billNeedsReview) => {
+          onSaved={(after, billNeedsReview, billRepriced) => {
             const before = open.booking;
             applyBooking(after);
             setOpen({ sheet: "stay", booking: after });
-            stayChanged(before, after, billNeedsReview);
+            stayChanged(before, after, billNeedsReview, billRepriced);
           }}
         />
       )}
