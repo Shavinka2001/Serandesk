@@ -694,7 +694,7 @@ function PropertyName({
 }
 
 /** Screens that use the whole canvas beside the sidebar instead of a column. */
-const FULL_WIDTH_PATHS = ['', '/rooms', '/team', '/bookings', '/messages', '/menu', '/settings'];
+const FULL_WIDTH_PATHS = ['', '/calendar', '/rooms', '/team', '/bookings', '/messages', '/menu', '/settings'];
 
 /**
  * The villa's own mark beside its name: its logo when it has one, otherwise
