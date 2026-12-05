@@ -517,6 +517,29 @@ export const api = {
     ),
 
   /**
+   * The room timeline: every room, and the stays holding a night in the
+   * `days` nights from `from` (the API's today when left out). `to` is the
+   * day after the last one shown. Rooms with nothing booked come back too:
+   * an empty row is the answer the desk is looking for.
+   */
+  calendar: (businessId: string, options: { from?: string; days?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (options.from) query.set('from', options.from);
+    if (options.days) query.set('days', String(options.days));
+    const suffix = query.size ? `?${query.toString()}` : '';
+
+    return call<{
+      timezone: string;
+      today: string;
+      from: string;
+      to: string;
+      days: number;
+      rooms: AvailableRoom[];
+      bookings: Booking[];
+    }>(`/businesses/${businessId}/bookings/calendar${suffix}`);
+  },
+
+  /**
    * The rooms free for the whole stay.
    *
    * An empty `rooms` array is a successful answer and means nothing is free;

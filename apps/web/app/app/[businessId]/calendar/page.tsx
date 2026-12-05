@@ -1,0 +1,1309 @@
+"use client";
+
+import Link from "next/link";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
+import { BillSheet } from "../bill-sheet";
+import { CheckInSheet } from "../check-in-sheet";
+import { CheckOutSheet } from "../check-out-sheet";
+import { WhatsAppSheet } from "../whatsapp-sheet";
+import { Sheet, WhatsAppIcon } from "../../../components/sheet";
+import {
+  ButtonLink,
+  EmptyState,
+  LoadFailure,
+  Notice,
+  PageHeader,
+  SmallButton,
+} from "../../../components/ui";
+import {
+  canManageBookings,
+  canManageRooms,
+  hasRooms,
+  useWorkspace,
+} from "../../../components/workspace";
+import {
+  api,
+  type AvailableRoom,
+  type Booking,
+  type MessageKind,
+} from "@/lib/api";
+import {
+  addDays,
+  daysBetween,
+  daysOf,
+  freeNights,
+  headingFor,
+  isIsoDate,
+  newBookingHref,
+  occupancy,
+  percent,
+  placeBar,
+  rangeLabel,
+  STATE_LABEL,
+  startFor,
+  stayState,
+  todayInZone,
+  VIEW_LENGTHS,
+  type StayState,
+  type ViewLength,
+} from "@/lib/calendar";
+import {
+  formatStayDate,
+  friendly,
+  kindOf,
+  sourceLabel,
+  type ApiFailure,
+} from "@/lib/messages";
+
+/**
+ * The room timeline: every room down the side, the days across, and each
+ * stay as a bar from its arrival afternoon to its departure morning.
+ *
+ * It answers the questions the front desk asks of a paper diary - which room
+ * is free on Friday, who is in Room 2 tonight, how full is next week - at a
+ * glance, and every answer is one press from the work behind it: a free
+ * night opens a new booking for that room and night, and a stay opens its
+ * check-in, bill, check-out and WhatsApp.
+ *
+ * Three states are kept apart, as everywhere in SeranDesk: a calendar that is
+ * empty because nothing is booked, one that could not be read, and one that
+ * was read but could not be refreshed - which keeps what it last showed and
+ * says how old it is, because a blank screen at the desk is worse than a
+ * slightly stale one.
+ */
+
+type CalendarData = {
+  today: string;
+  from: string;
+  days: number;
+  rooms: AvailableRoom[];
+  bookings: Booking[];
+};
+
+type ViewState =
+  | { kind: "loading" }
+  | {
+      kind: "ready";
+      data: CalendarData;
+      /** A newer read is on its way; what is shown stays until it lands. */
+      refreshing: boolean;
+      /** The last refresh failed; what is shown is from `readAt`. */
+      refreshFailed: string | null;
+      readAt: Date;
+    }
+  | { kind: "failed"; message: string; retryable: boolean };
+
+/** The sheet open over the calendar, and the stay it is about. */
+type OpenSheet =
+  | { sheet: "stay" | "check-in" | "check-out" | "bill"; booking: Booking }
+  | { sheet: "whatsapp"; booking: Booking; kind?: MessageKind };
+
+/** Where the view length is remembered between visits, per browser. */
+const LENGTH_KEY = "serandesk.calendar.days";
+
+function initialLength(): ViewLength {
+  if (typeof window === "undefined") return 14;
+  const saved = Number(window.localStorage.getItem(LENGTH_KEY));
+  if ((VIEW_LENGTHS as readonly number[]).includes(saved))
+    return saved as ViewLength;
+  // A phone shows a week: a fortnight of columns would be too narrow to read.
+  return window.matchMedia("(min-width: 768px)").matches ? 14 : 7;
+}
+
+const LENGTH_LABEL: Record<ViewLength, string> = {
+  7: "Week",
+  14: "2 weeks",
+  30: "Month",
+};
+
+function asViewLength(days: number): ViewLength {
+  return (VIEW_LENGTHS as readonly number[]).includes(days)
+    ? (days as ViewLength)
+    : 14;
+}
+
+export default function CalendarPage() {
+  const { businessId, business, role } = useWorkspace();
+  const villa = hasRooms(business.type);
+  const mayBook = canManageBookings(role);
+
+  const [length, setLength] = useState<ViewLength>(initialLength);
+  // A first guess at today on the villa's calendar, so the very first read
+  // asks for the right days. The API's own today replaces it on arrival.
+  const [from, setFrom] = useState(() =>
+    startFor(todayInZone(business.timezone)),
+  );
+  const [view, setView] = useState<ViewState>({ kind: "loading" });
+  const [retrying, setRetrying] = useState(false);
+
+  /** The stay whose summary is open, and the sheet opened from it. */
+  const [open, setOpen] = useState<OpenSheet | null>(null);
+  const close = useCallback(() => setOpen(null), []);
+
+  // What is on screen now, for a failed read to fall back to.
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+
+  /**
+   * Each read is numbered, and only the newest is shown: pressing "next"
+   * three times quickly must end on the third fortnight, not on whichever
+   * answer happened to come back last.
+   */
+  const sequence = useRef(0);
+
+  const read = useCallback(
+    async (start: string, days: number) => {
+      const id = ++sequence.current;
+      const result = await api.calendar(businessId, { from: start, days });
+      if (id !== sequence.current) return;
+
+      if (result.ok) {
+        setView({
+          kind: "ready",
+          data: {
+            today: result.data.today,
+            from: result.data.from,
+            days: result.data.days,
+            rooms: result.data.rooms,
+            bookings: result.data.bookings,
+          },
+          refreshing: false,
+          refreshFailed: null,
+          readAt: new Date(),
+        });
+        return;
+      }
+
+      const failure = result as ApiFailure;
+      const message = friendly(failure, "calendar");
+
+      // Something already on screen stays there, marked as not current - and
+      // the range named above it goes back to the days actually drawn, so
+      // the heading never describes a fortnight the grid is not showing.
+      const shown = viewRef.current;
+      if (shown.kind === "ready") {
+        setFrom(shown.data.from);
+        setLength(asViewLength(shown.data.days));
+      }
+      setView((current) =>
+        current.kind === "ready"
+          ? { ...current, refreshing: false, refreshFailed: message }
+          : {
+              kind: "failed",
+              message,
+              retryable: kindOf(failure) !== "denied",
+            },
+      );
+    },
+    [businessId],
+  );
+
+  // The latest window, for the listeners below, which must not re-subscribe
+  // on every move.
+  const windowRef = useRef({ from, length });
+  useEffect(() => {
+    windowRef.current = { from, length };
+  }, [from, length]);
+
+  useEffect(() => {
+    if (!villa) return;
+    void read(windowRef.current.from, windowRef.current.length);
+    return () => {
+      // Answers still on their way belong to a screen that has gone.
+      sequence.current += 1;
+    };
+  }, [read, villa]);
+
+  // Coming back to the tab - after a guest walked in, or the next morning -
+  // reads again, so the desk is not working from what it saw an hour ago.
+  useEffect(() => {
+    if (!villa) return;
+    function onVisible() {
+      if (document.visibilityState !== "visible") return;
+      setView((current) =>
+        current.kind === "ready" ? { ...current, refreshing: true } : current,
+      );
+      void read(windowRef.current.from, windowRef.current.length);
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [read, villa]);
+
+  /** Moves the view, keeping what is on screen until the new days arrive. */
+  function show(nextFrom: string, nextLength: ViewLength) {
+    setFrom(nextFrom);
+    setLength(nextLength);
+    setView((current) =>
+      current.kind === "ready"
+        ? { ...current, refreshing: true, refreshFailed: null }
+        : { kind: "loading" },
+    );
+    void read(nextFrom, nextLength);
+  }
+
+  function changeLength(next: ViewLength) {
+    try {
+      window.localStorage.setItem(LENGTH_KEY, String(next));
+    } catch {
+      // Private browsing: the choice lasts for this visit only.
+    }
+    show(from, next);
+  }
+
+  function retry() {
+    setRetrying(true);
+    setView((current) =>
+      current.kind === "ready" ? { ...current, refreshing: true } : current,
+    );
+    void read(from, length).finally(() => setRetrying(false));
+  }
+
+  /** A stay changed in one of the sheets: shown at once, then read again. */
+  const applyBooking = useCallback(
+    (next: Booking) => {
+      setView((current) =>
+        current.kind === "ready"
+          ? {
+              ...current,
+              data: {
+                ...current.data,
+                bookings: current.data.bookings.map((entry) =>
+                  entry.id === next.id ? next : entry,
+                ),
+              },
+            }
+          : current,
+      );
+      setOpen((current) =>
+        current && current.booking.id === next.id
+          ? { ...current, booking: next }
+          : current,
+      );
+      void read(windowRef.current.from, windowRef.current.length);
+    },
+    [read],
+  );
+
+  const today =
+    view.kind === "ready" ? view.data.today : todayInZone(business.timezone);
+
+  if (!villa) {
+    return (
+      <>
+        <PageHeader title="Calendar" />
+        <Notice
+          tone="calm"
+          title="This workspace does not have a room calendar"
+        >
+          The room calendar belongs to a villa. This workspace is a restaurant.
+        </Notice>
+        <div>
+          <ButtonLink href={`/app/${businessId}`} variant="secondary">
+            Back to the overview
+          </ButtonLink>
+        </div>
+      </>
+    );
+  }
+
+  const rangeText = rangeLabel(from, length);
+
+  return (
+    <>
+      <PageHeader
+        title="Calendar"
+        meta={rangeText}
+        hint="Every room, day by day. Press a stay to work on it, or a free night to book it."
+        action={
+          mayBook ? (
+            <ButtonLink href={`/app/${businessId}/bookings?new=1`}>
+              New booking
+            </ButtonLink>
+          ) : undefined
+        }
+      />
+
+      <Toolbar
+        from={from}
+        length={length}
+        today={today}
+        busy={view.kind === "ready" && view.refreshing}
+        onMove={(next) => show(next, length)}
+        onLength={changeLength}
+      />
+
+      {view.kind === "loading" && <CalendarSkeleton length={length} />}
+
+      {view.kind === "failed" && (
+        <LoadFailure
+          title="The calendar did not load"
+          onRetry={view.retryable ? retry : undefined}
+          retrying={retrying}
+        >
+          {view.message}
+        </LoadFailure>
+      )}
+
+      {view.kind === "ready" && (
+        <>
+          {view.refreshFailed && (
+            <Notice
+              tone="attention"
+              title="Showing the calendar as it was"
+              action={
+                <SmallButton onClick={retry} pending={retrying}>
+                  Try again
+                </SmallButton>
+              }
+            >
+              {view.refreshFailed} What you see was read at{" "}
+              {view.readAt.toLocaleTimeString("en-GB", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+              .
+            </Notice>
+          )}
+
+          {view.data.rooms.length === 0 ? (
+            <EmptyState
+              title="No rooms yet"
+              action={
+                canManageRooms(role) ? (
+                  <ButtonLink href={`/app/${businessId}/rooms`}>
+                    Add your rooms
+                  </ButtonLink>
+                ) : undefined
+              }
+            >
+              {canManageRooms(role)
+                ? "Add the villa’s rooms and each one gets a row here."
+                : "The owner has not added the villa’s rooms yet. Each one gets a row here."}
+            </EmptyState>
+          ) : (
+            <>
+              <Summary data={view.data} />
+              <Timeline
+                data={view.data}
+                businessId={businessId}
+                mayBook={mayBook}
+                refreshing={view.refreshing}
+                onOpen={(booking) => setOpen({ sheet: "stay", booking })}
+              />
+              <Legend mayBook={mayBook} />
+            </>
+          )}
+        </>
+      )}
+
+      {open?.sheet === "stay" && (
+        <StaySheet
+          businessId={businessId}
+          booking={open.booking}
+          today={today}
+          mayCancel={mayBook}
+          onClose={close}
+          onAction={(sheet) =>
+            setOpen({ sheet, booking: open.booking } as OpenSheet)
+          }
+          onCancelled={() => {
+            setOpen(null);
+            void read(windowRef.current.from, windowRef.current.length);
+          }}
+        />
+      )}
+
+      {open?.sheet === "check-in" && (
+        <CheckInSheet
+          businessId={businessId}
+          booking={open.booking}
+          onClose={close}
+          onSaved={applyBooking}
+        />
+      )}
+
+      {open?.sheet === "check-out" && (
+        <CheckOutSheet
+          businessId={businessId}
+          booking={open.booking}
+          onClose={close}
+          onChanged={applyBooking}
+          onOpenBill={(booking) => setOpen({ sheet: "bill", booking })}
+          onSendWhatsApp={(booking, kind) =>
+            setOpen({ sheet: "whatsapp", booking, kind })
+          }
+        />
+      )}
+
+      {open?.sheet === "bill" && (
+        <BillSheet
+          businessId={businessId}
+          booking={open.booking}
+          onClose={close}
+          onSendWhatsApp={(booking) =>
+            setOpen({ sheet: "whatsapp", booking, kind: "BILL" })
+          }
+        />
+      )}
+
+      {open?.sheet === "whatsapp" && (
+        <WhatsAppSheet
+          businessId={businessId}
+          booking={open.booking}
+          initialKind={open.kind}
+          today={today}
+          onClose={close}
+          onUpdated={applyBooking}
+        />
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar
+// ---------------------------------------------------------------------------
+
+function Toolbar({
+  from,
+  length,
+  today,
+  busy,
+  onMove,
+  onLength,
+}: {
+  from: string;
+  length: ViewLength;
+  today: string;
+  busy: boolean;
+  onMove: (from: string) => void;
+  onLength: (length: ViewLength) => void;
+}) {
+  const jumpId = useId();
+  const home = startFor(today);
+  const atToday = from === home;
+
+  return (
+    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+      <div className="flex items-center gap-2">
+        <IconButton
+          label={`Previous ${LENGTH_LABEL[length].toLowerCase()}`}
+          onClick={() => onMove(addDays(from, -length))}
+        >
+          <path d="M12.5 4.5 7 10l5.5 5.5" />
+        </IconButton>
+        <button
+          type="button"
+          onClick={() => onMove(home)}
+          disabled={atToday}
+          className="inline-flex min-h-11 items-center rounded-lg border border-sand-deep bg-porcelain px-4 text-sm font-semibold text-ink transition-colors hover:bg-sand-soft focus-ring disabled:cursor-default disabled:opacity-50"
+        >
+          Today
+        </button>
+        <IconButton
+          label={`Next ${LENGTH_LABEL[length].toLowerCase()}`}
+          onClick={() => onMove(addDays(from, length))}
+        >
+          <path d="M7.5 4.5 13 10l-5.5 5.5" />
+        </IconButton>
+
+        {/* A calendar icon with the native date picker laid over it: the
+            phone's own picker on a phone, the browser's on a laptop. */}
+        <div className="relative inline-flex size-11 items-center justify-center rounded-lg border border-sand-deep bg-porcelain text-ink transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-lagoon hover:bg-sand-soft">
+          <svg
+            viewBox="0 0 20 20"
+            aria-hidden="true"
+            className="size-[1.125rem]"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <rect x="3.2" y="4.6" width="13.6" height="12.2" rx="2" />
+            <path d="M3.2 8.4h13.6M7 3.2v2.6M13 3.2v2.6" />
+          </svg>
+          <label htmlFor={jumpId} className="sr-only">
+            Go to a date
+          </label>
+          <input
+            id={jumpId}
+            type="date"
+            value=""
+            title="Go to a date"
+            onClick={(event) => {
+              try {
+                event.currentTarget.showPicker();
+              } catch {
+                // Older browsers open it themselves, or take typing.
+              }
+            }}
+            onChange={(event) => {
+              const chosen = event.target.value;
+              if (isIsoDate(chosen)) onMove(startFor(chosen));
+            }}
+            className="absolute inset-0 size-full cursor-pointer opacity-0"
+          />
+        </div>
+
+        <span
+          aria-live="polite"
+          className="ml-1 inline-flex min-w-5 items-center"
+        >
+          {busy && (
+            <>
+              <span
+                aria-hidden="true"
+                className="size-4 animate-spin rounded-full border-2 border-lagoon/25 border-t-lagoon"
+              />
+              <span className="sr-only">Loading these days…</span>
+            </>
+          )}
+        </span>
+      </div>
+
+      <div
+        role="radiogroup"
+        aria-label="Days shown"
+        className="inline-flex self-start rounded-xl border border-sand-deep bg-porcelain p-1 lg:self-auto"
+      >
+        {VIEW_LENGTHS.map((option) => {
+          const selected = option === length;
+          return (
+            <button
+              key={option}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              onClick={() => !selected && onLength(option)}
+              className={`min-h-9 rounded-lg px-3.5 text-sm font-medium transition-colors focus-ring ${
+                selected
+                  ? "bg-lagoon text-porcelain"
+                  : "text-ink-soft hover:bg-sand-soft hover:text-ink"
+              }`}
+            >
+              {LENGTH_LABEL[option]}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function IconButton({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="inline-flex size-11 items-center justify-center rounded-lg border border-sand-deep bg-porcelain text-ink transition-colors hover:bg-sand-soft focus-ring"
+    >
+      <svg
+        viewBox="0 0 20 20"
+        aria-hidden="true"
+        className="size-[1.125rem]"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {children}
+      </svg>
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Summary
+// ---------------------------------------------------------------------------
+
+function Summary({ data }: { data: CalendarData }) {
+  const figures = occupancy(
+    data.bookings,
+    data.rooms.length,
+    data.from,
+    data.days,
+    data.today,
+  );
+  const rooms = data.rooms.length;
+
+  const tiles: { label: string; value: string; hint?: string }[] = [];
+  if (figures.tonight !== null) {
+    tiles.push({
+      label: "Tonight",
+      value: `${figures.tonight} of ${rooms}`,
+      hint:
+        figures.tonight === rooms
+          ? "Full house"
+          : `${rooms - figures.tonight} free`,
+    });
+    tiles.push({
+      label: "Arriving today",
+      value: String(figures.arrivalsToday),
+    });
+    tiles.push({
+      label: "Leaving today",
+      value: String(figures.departuresToday),
+    });
+  }
+  tiles.push({
+    label: "Booked in view",
+    value: `${percent(figures.bookedNights, figures.totalNights)}%`,
+    hint: `${figures.bookedNights} of ${figures.totalNights} room-nights`,
+  });
+
+  return (
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {tiles.map((tile) => (
+        <div
+          key={tile.label}
+          className="rounded-2xl border border-sand-deep/70 bg-porcelain px-4 py-3"
+        >
+          <dt className="text-[0.6875rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
+            {tile.label}
+          </dt>
+          <dd className="mt-1 flex flex-wrap items-baseline gap-x-2">
+            <span className="text-xl font-semibold text-ink tabular-nums">
+              {tile.value}
+            </span>
+            {tile.hint && (
+              <span className="text-xs text-ink-soft">{tile.hint}</span>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Timeline
+// ---------------------------------------------------------------------------
+
+/** The bar colours, by state and, for a stay still to come, by channel. */
+function barClass(state: StayState, direct: boolean): string {
+  switch (state) {
+    case "in-house":
+      return "bg-lagoon text-porcelain border-lagoon-dark";
+    case "departed":
+      return "bg-sand-deep/70 text-ink-soft border-sand-deep";
+    case "no-show":
+      return "bg-rust/10 text-rust border-rust/60 border-dashed";
+    default:
+      return direct
+        ? "bg-lagoon/12 text-lagoon-deep border-lagoon/45"
+        : "bg-apricot/35 text-ink border-apricot";
+  }
+}
+
+function Timeline({
+  data,
+  businessId,
+  mayBook,
+  refreshing,
+  onOpen,
+}: {
+  data: CalendarData;
+  businessId: string;
+  mayBook: boolean;
+  refreshing: boolean;
+  onOpen: (booking: Booking) => void;
+}) {
+  const days = useMemo(
+    () => daysOf(data.from, data.days),
+    [data.from, data.days],
+  );
+  const headings = useMemo(
+    () => days.map((date, index) => headingFor(date, index === 0)),
+    [days],
+  );
+  const todayIndex = daysBetween(data.from, data.today);
+  const free = useMemo(
+    () =>
+      freeNights(
+        data.rooms.map((room) => room.id),
+        data.bookings,
+        data.from,
+        data.days,
+        data.today,
+      ),
+    [data],
+  );
+
+  // A week fits a phone without scrolling; a fortnight or a month scrolls
+  // sideways rather than squeezing its columns past reading.
+  const minCell = data.days > 14 ? 2.75 : data.days > 7 ? 3.25 : 2.25;
+  const gridStyle = {
+    "--room-col": "clamp(5.5rem, 22vw, 10.5rem)",
+    gridTemplateColumns: `var(--room-col) repeat(${data.days}, minmax(${minCell}rem, 1fr))`,
+    minWidth: `calc(var(--room-col) + ${data.days * minCell}rem)`,
+  } as CSSProperties;
+
+  // A fade on the right while there are more days to scroll to, so a month
+  // on a laptop does not look like it simply stops.
+  const scroller = useRef<HTMLDivElement>(null);
+  const [moreRight, setMoreRight] = useState(false);
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const measure = () =>
+      setMoreRight(
+        element.scrollLeft + element.clientWidth < element.scrollWidth - 2,
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    element.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("scroll", measure);
+    };
+  }, [data.days]);
+
+  const columnClass = (index: number) => {
+    if (index === todayIndex) return "bg-lagoon/[0.07]";
+    if (headings[index].weekend) return "bg-sand-soft/70";
+    return "";
+  };
+
+  return (
+    <div className="relative">
+      <div
+        ref={scroller}
+        className={`relative overflow-x-auto rounded-2xl border border-sand-deep/80 bg-porcelain shadow-[0_10px_30px_-18px_rgba(21,41,44,0.25)] transition-opacity ${
+          refreshing ? "opacity-70" : ""
+        }`}
+        aria-busy={refreshing || undefined}
+      >
+        <div className="grid" style={gridStyle}>
+          {/* Header row */}
+          <div className="sticky left-0 z-20 flex items-end border-b border-sand-deep bg-porcelain px-3 pb-2 text-[0.6875rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
+            Room
+          </div>
+          {headings.map((heading, index) => {
+            const isToday = index === todayIndex;
+            const past = index < todayIndex;
+            return (
+              <div
+                key={heading.date}
+                className={`flex flex-col items-center justify-end border-b border-l border-sand-deep/60 px-0.5 pt-2 pb-1.5 ${columnClass(index)}`}
+              >
+                <span className="h-4 text-[0.625rem] font-semibold tracking-[0.1em] text-lagoon uppercase">
+                  {heading.month ?? ""}
+                </span>
+                <span
+                  className={`text-[0.6875rem] font-medium ${past ? "text-ink-soft/60" : "text-ink-soft"}`}
+                >
+                  {heading.weekday}
+                </span>
+                <span
+                  className={`mt-0.5 inline-flex size-7 items-center justify-center rounded-full text-sm font-semibold tabular-nums ${
+                    isToday
+                      ? "bg-lagoon text-porcelain"
+                      : past
+                        ? "text-ink-soft/60"
+                        : "text-ink"
+                  }`}
+                >
+                  {heading.day}
+                  {isToday && <span className="sr-only"> (today)</span>}
+                </span>
+              </div>
+            );
+          })}
+
+          {/* One row per room */}
+          {data.rooms.map((room, rowIndex) => {
+            const stays = data.bookings.filter(
+              (booking) => booking.roomId === room.id,
+            );
+            const freeHere = free.get(room.id) ?? new Set<number>();
+            const last = rowIndex === data.rooms.length - 1;
+
+            return (
+              <div
+                key={room.id}
+                role="group"
+                aria-label={room.name}
+                className="contents"
+              >
+                <div
+                  className={`sticky left-0 z-20 flex items-center bg-porcelain px-2.5 shadow-[1px_0_0_var(--color-sand-deep)] sm:px-3 ${
+                    last ? "" : "border-b border-sand-deep/60"
+                  }`}
+                >
+                  <span
+                    className="line-clamp-2 text-xs leading-snug font-medium text-ink break-anywhere sm:text-sm"
+                    title={room.name}
+                  >
+                    {room.name}
+                  </span>
+                </div>
+
+                <div
+                  className={`relative h-16 ${last ? "" : "border-b border-sand-deep/60"}`}
+                  style={{ gridColumn: `span ${data.days}` }}
+                >
+                  {/* The days behind the stays: free nights are bookable. */}
+                  <div
+                    className="absolute inset-0 grid"
+                    style={{
+                      gridTemplateColumns: `repeat(${data.days}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {days.map((date, index) => {
+                      const bookable = mayBook && freeHere.has(index);
+                      const cellClass = `border-l border-sand-deep/50 ${columnClass(index)} ${
+                        index < todayIndex
+                          ? "bg-[repeating-linear-gradient(135deg,transparent_0_6px,rgba(21,41,44,0.03)_6px_7px)]"
+                          : ""
+                      }`;
+                      if (!bookable)
+                        return <div key={date} className={cellClass} />;
+                      return (
+                        <Link
+                          key={date}
+                          href={newBookingHref(businessId, room.id, date)}
+                          aria-label={`Book ${room.name} for the night of ${formatStayDate(date)}`}
+                          className={`group flex items-center justify-center transition-colors hover:bg-lagoon/10 focus-ring focus-visible:bg-lagoon/10 ${cellClass}`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="text-lg leading-none font-light text-lagoon opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-25"
+                          >
+                            +
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+
+                  {/* The stays, over the days. */}
+                  {stays.map((booking) => (
+                    <StayBar
+                      key={booking.id}
+                      booking={booking}
+                      from={data.from}
+                      length={data.days}
+                      today={data.today}
+                      onOpen={onOpen}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {moreRight && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-px right-px w-10 rounded-r-2xl bg-gradient-to-l from-porcelain to-transparent"
+        />
+      )}
+    </div>
+  );
+}
+
+function StayBar({
+  booking,
+  from,
+  length,
+  today,
+  onOpen,
+}: {
+  booking: Booking;
+  from: string;
+  length: number;
+  today: string;
+  onOpen: (booking: Booking) => void;
+}) {
+  const placement = placeBar(booking, from, length);
+  if (!placement) return null;
+
+  const state = stayState(booking, today);
+  const direct = booking.source === "DIRECT";
+  const label =
+    `${booking.guestName}, ${booking.roomName}, ` +
+    `${formatStayDate(booking.arrival, { year: false })} to ${formatStayDate(booking.departure, { year: false })}, ` +
+    `${booking.nights} ${booking.nights === 1 ? "night" : "nights"}, ` +
+    `${sourceLabel(booking.source)}, ${STATE_LABEL[state]}`;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(booking)}
+      aria-label={label}
+      title={label}
+      style={{
+        left: `calc(${placement.left * 100}% + 2px)`,
+        width: `calc(${placement.width * 100}% - 4px)`,
+      }}
+      className={`absolute top-2.5 bottom-2.5 z-10 flex min-w-0 items-center gap-1.5 overflow-hidden border px-2 text-left text-xs font-semibold shadow-sm transition-[transform,box-shadow] hover:z-20 hover:-translate-y-px hover:shadow-md focus-ring ${barClass(
+        state,
+        direct,
+      )} ${placement.clippedStart ? "rounded-l-none border-l-0" : "rounded-l-lg"} ${
+        placement.clippedEnd ? "rounded-r-none border-r-0" : "rounded-r-lg"
+      }`}
+    >
+      {placement.clippedStart && <span aria-hidden="true">‹</span>}
+      {state === "in-house" && (
+        <svg
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+          className="size-3.5 shrink-0"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2.2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M3.5 8.5l3 3 6-6.5" />
+        </svg>
+      )}
+      <span className="min-w-0 truncate">{booking.guestName}</span>
+      {!direct && (
+        <span className="hidden shrink-0 font-normal opacity-75 md:inline">
+          · {sourceLabel(booking.source)}
+        </span>
+      )}
+      {placement.clippedEnd && (
+        <span aria-hidden="true" className="ml-auto pl-0.5">
+          ›
+        </span>
+      )}
+    </button>
+  );
+}
+
+function CalendarSkeleton({ length }: { length: number }) {
+  return (
+    <div
+      role="status"
+      aria-label="Loading the calendar…"
+      className="overflow-hidden rounded-2xl border border-sand-deep/80 bg-porcelain"
+    >
+      <div className="h-[4.25rem] border-b border-sand-deep bg-sand-soft/40" />
+      {[0, 1, 2].map((row) => (
+        <div
+          key={row}
+          className="flex h-16 items-center gap-3 border-b border-sand-deep/60 px-3 last:border-b-0"
+        >
+          <div className="h-3.5 w-20 animate-pulse rounded bg-sand-deep/70" />
+          <div
+            className="h-9 animate-pulse rounded-lg bg-sand-soft"
+            style={{
+              marginLeft: `${(row * 13 + 5) % 30}%`,
+              width: `${Math.min(18 + row * 9, 45) * (14 / Math.max(length, 7))}%`,
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Legend({ mayBook }: { mayBook: boolean }) {
+  const entries: { label: string; className: string }[] = [
+    { label: "Direct", className: barClass("upcoming", true) },
+    {
+      label: "Airbnb, Booking.com & others",
+      className: barClass("upcoming", false),
+    },
+    { label: STATE_LABEL["in-house"], className: barClass("in-house", true) },
+    { label: STATE_LABEL["no-show"], className: barClass("no-show", true) },
+    { label: STATE_LABEL.departed, className: barClass("departed", true) },
+  ];
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-ink-soft">
+      {entries.map((entry) => (
+        <span key={entry.label} className="inline-flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={`h-3 w-6 rounded border ${entry.className}`}
+          />
+          {entry.label}
+        </span>
+      ))}
+      {mayBook && (
+        <span className="inline-flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="inline-flex h-3 w-6 items-center justify-center rounded border border-dashed border-lagoon/40 text-[0.625rem] leading-none text-lagoon"
+          >
+            +
+          </span>
+          Free night: press to book
+        </span>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// One stay
+// ---------------------------------------------------------------------------
+
+type StayAction = "check-in" | "check-out" | "bill" | "whatsapp";
+
+function StaySheet({
+  businessId,
+  booking,
+  today,
+  mayCancel,
+  onClose,
+  onAction,
+  onCancelled,
+}: {
+  businessId: string;
+  booking: Booking;
+  today: string;
+  mayCancel: boolean;
+  onClose: () => void;
+  onAction: (action: StayAction) => void;
+  onCancelled: () => void;
+}) {
+  const titleId = useId();
+  const state = stayState(booking, today);
+  const checkedIn = booking.checkedInAt !== null;
+  const checkedOut = booking.checkedOutAt !== null;
+  // The same windows the bookings list uses, so nothing here is offered only
+  // to be refused.
+  const mayCheckIn =
+    !checkedIn && booking.arrival <= today && booking.departure > today;
+  const cancellable = mayCancel && !booking.imported && !checkedIn;
+
+  const [confirming, setConfirming] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  async function cancel() {
+    setCancelling(true);
+    setFailure(null);
+    const result = await api.cancelBooking(businessId, booking.id);
+    setCancelling(false);
+    if (result.ok) {
+      onCancelled();
+      return;
+    }
+    setFailure(friendly(result as ApiFailure, "cancel-booking"));
+  }
+
+  const stateTone: Record<StayState, string> = {
+    "in-house": "bg-lagoon/10 text-lagoon",
+    departed: "bg-ink/8 text-ink-soft",
+    "no-show": "bg-rust/10 text-rust",
+    upcoming: "bg-sand-soft text-ink",
+  };
+
+  return (
+    <Sheet
+      eyebrow="Stay"
+      title={booking.guestName}
+      titleId={titleId}
+      onClose={onClose}
+      width="max-w-md"
+      header={
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${stateTone[state]}`}
+          >
+            {STATE_LABEL[state]}
+          </span>
+          <span className="rounded-full bg-sand-soft px-2.5 py-1 text-xs font-medium text-ink">
+            {sourceLabel(booking.source)}
+            {booking.imported && " · synced"}
+          </span>
+        </div>
+      }
+    >
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm">
+          <dt className="text-ink-soft">Room</dt>
+          <dd className="font-medium text-ink break-anywhere">
+            {booking.roomName}
+          </dd>
+          <dt className="text-ink-soft">Arrives</dt>
+          <dd className="text-ink">{formatStayDate(booking.arrival)}</dd>
+          <dt className="text-ink-soft">Leaves</dt>
+          <dd className="text-ink">{formatStayDate(booking.departure)}</dd>
+          <dt className="text-ink-soft">Stay</dt>
+          <dd className="text-ink">
+            {booking.nights} {booking.nights === 1 ? "night" : "nights"}
+          </dd>
+          {booking.channelReference && (
+            <>
+              <dt className="text-ink-soft">Confirmation</dt>
+              <dd className="text-ink break-anywhere">
+                {booking.channelReference}
+              </dd>
+            </>
+          )}
+          {booking.guestPhone && (
+            <>
+              <dt className="text-ink-soft">WhatsApp</dt>
+              <dd className="text-ink">{booking.guestPhone}</dd>
+            </>
+          )}
+        </dl>
+
+        {state === "no-show" && (
+          <div className="mt-5">
+            <Notice tone="attention" title="Not checked in yet">
+              This guest was due on{" "}
+              {formatStayDate(booking.arrival, { year: false })}.{" "}
+              {mayCheckIn
+                ? "Check them in when they arrive."
+                : "Their stay is over without a check-in."}
+            </Notice>
+          </div>
+        )}
+
+        <div className="mt-6 flex flex-col gap-2.5">
+          {mayCheckIn && (
+            <ActionRow primary onClick={() => onAction("check-in")}>
+              Check in guest
+            </ActionRow>
+          )}
+          {checkedIn && !checkedOut && (
+            <ActionRow
+              primary={booking.departure <= today}
+              onClick={() => onAction("check-out")}
+            >
+              Check out guest
+            </ActionRow>
+          )}
+          {checkedOut && (
+            <ActionRow onClick={() => onAction("check-out")}>
+              Check-out details
+            </ActionRow>
+          )}
+          {checkedIn && (
+            <ActionRow onClick={() => onAction("check-in")}>
+              Guest details
+            </ActionRow>
+          )}
+          <ActionRow onClick={() => onAction("bill")}>Bill</ActionRow>
+          <ActionRow onClick={() => onAction("whatsapp")}>
+            <WhatsAppIcon className="size-4 text-[#1f8f4e]" />
+            WhatsApp guest
+          </ActionRow>
+        </div>
+
+        {cancellable && (
+          <div className="mt-8 border-t border-sand-deep pt-5">
+            {!confirming ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setFailure(null);
+                  setConfirming(true);
+                }}
+                className="text-sm font-medium text-rust underline-offset-4 hover:underline focus-ring rounded"
+              >
+                Cancel this booking
+              </button>
+            ) : (
+              <div className="rounded-xl border border-rust/25 bg-rust/5 px-4 py-3.5">
+                <p className="text-sm leading-relaxed text-ink">
+                  Cancel{" "}
+                  <strong className="font-semibold">{booking.guestName}</strong>
+                  &rsquo;s stay in {booking.roomName}? The room becomes free for
+                  those nights.
+                </p>
+                {failure && (
+                  <p
+                    role="alert"
+                    className="mt-1.5 text-sm font-medium text-rust"
+                  >
+                    {failure}
+                  </p>
+                )}
+                <div className="mt-3 flex gap-2">
+                  <SmallButton
+                    tone="danger"
+                    pending={cancelling}
+                    onClick={() => void cancel()}
+                  >
+                    Cancel booking
+                  </SmallButton>
+                  <SmallButton
+                    disabled={cancelling}
+                    onClick={() => setConfirming(false)}
+                  >
+                    Keep
+                  </SmallButton>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {booking.imported && !checkedIn && (
+          <p className="mt-8 border-t border-sand-deep pt-5 text-xs leading-relaxed text-ink-soft">
+            This stay came from {sourceLabel(booking.source)}&rsquo;s calendar.
+            Cancel it there, and the next sync takes it off.
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+function ActionRow({
+  children,
+  onClick,
+  primary = false,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  primary?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex min-h-12 w-full items-center justify-between gap-2 rounded-xl px-4 text-sm font-semibold transition-colors focus-ring ${
+        primary
+          ? "bg-lagoon text-porcelain hover:bg-lagoon-dark"
+          : "border border-sand-deep bg-porcelain text-ink hover:bg-sand-soft"
+      }`}
+    >
+      <span className="inline-flex items-center gap-2">{children}</span>
+      <svg
+        viewBox="0 0 20 20"
+        aria-hidden="true"
+        className="size-4 opacity-60"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M7.5 4.5 13 10l-5.5 5.5" />
+      </svg>
+    </button>
+  );
+}

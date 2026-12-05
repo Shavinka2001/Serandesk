@@ -151,7 +151,7 @@ type NavGroup = 'desk' | 'property' | 'admin';
 type NavItem = {
   href: string;
   label: string;
-  icon: 'overview' | 'bookings' | 'rooms' | 'messages' | 'menu' | 'team' | 'settings';
+  icon: 'overview' | 'calendar' | 'bookings' | 'rooms' | 'messages' | 'menu' | 'team' | 'settings';
   group: NavGroup;
 };
 
@@ -195,6 +195,7 @@ function navigationFor(
 
   if (hasRooms(business.type)) {
     const base = `/app/${businessId}`;
+    items.push({ href: `${base}/calendar`, label: 'Calendar', icon: 'calendar', group: 'desk' });
     items.push({ href: `${base}/bookings`, label: 'Bookings', icon: 'bookings', group: 'desk' });
     items.push({ href: `${base}/messages`, label: 'Messages', icon: 'messages', group: 'desk' });
     items.push({ href: `${base}/rooms`, label: 'Rooms', icon: 'rooms', group: 'property' });
@@ -231,6 +232,14 @@ function NavIcon({ icon }: { icon: NavItem['icon'] | 'platform' }) {
           <path d="M3.5 8.2 10 3l6.5 5.2" />
           <path d="M5 7.8v8.7h10V7.8" />
           <path d="M8.3 16.5v-4.2h3.4v4.2" />
+        </>
+      )}
+      {icon === 'calendar' && (
+        <>
+          <path d="M3 5.2h14M3 10h14M3 14.8h14" opacity="0.35" />
+          <rect x="5.6" y="3.6" width="6.4" height="3.2" rx="1.2" />
+          <rect x="8.4" y="8.4" width="7.4" height="3.2" rx="1.2" />
+          <rect x="3.6" y="13.2" width="5.6" height="3.2" rx="1.2" />
         </>
       )}
       {icon === 'bookings' && (

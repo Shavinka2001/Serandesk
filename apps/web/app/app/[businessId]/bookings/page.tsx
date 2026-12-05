@@ -123,6 +123,15 @@ function BookingsScreen() {
   const openOnLoad = params.get('new') === '1';
   const openedOnLoad = useRef(false);
 
+  /**
+   * The calendar sends an empty night here: the dates and the room it was
+   * pressed on. Only used to fill the form - the API still checks the room
+   * is free, and a date that is not one is simply ignored.
+   */
+  const prefillArrival = params.get('arrival');
+  const prefillDeparture = params.get('departure');
+  const prefillRoom = params.get('room');
+
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [retrying, setRetrying] = useState(false);
 
@@ -184,6 +193,14 @@ function BookingsScreen() {
   }, []);
 
   const arrivalInput = useRef<HTMLInputElement>(null);
+
+  /** The latest room search, for the load effect to call without depending on it. */
+  const searchRef = useRef<((options: Parameters<typeof findRooms>[0]) => Promise<void>) | null>(
+    null,
+  );
+  useEffect(() => {
+    searchRef.current = findRooms;
+  });
   const guestInput = useRef<HTMLInputElement>(null);
   const roomsHeading = useRef<HTMLLegendElement>(null);
 
@@ -237,16 +254,31 @@ function BookingsScreen() {
       // closed, must not reopen it behind the person's back.
       if (openOnLoad && mayBook && !openedOnLoad.current && next.kind === 'ready') {
         openedOnLoad.current = true;
-        setArrival(next.today);
-        setDeparture(nextDay(next.today));
+
+        const dates = prefilledStay(prefillArrival, prefillDeparture, next.today);
+        if (!dates) {
+          setArrival(next.today);
+          setDeparture(nextDay(next.today));
+          setFormOpen(true);
+          return;
+        }
+
+        setArrival(dates.arrival);
+        setDeparture(dates.departure);
         setFormOpen(true);
+
+        // The rooms are looked up at once, so the room pressed on the
+        // calendar is already chosen when the panel opens.
+        const room = await roomNamed(businessId, prefillRoom);
+        if (cancelled) return;
+        await searchRef.current?.({ dates, preferRoom: room ?? undefined });
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [load, villa, openOnLoad, mayBook]);
+  }, [load, villa, openOnLoad, mayBook, businessId, prefillArrival, prefillDeparture, prefillRoom]);
 
   useEffect(() => {
     if (formOpen) arrivalInput.current?.focus();
@@ -320,9 +352,19 @@ function BookingsScreen() {
    * The dates are validated here first, so an impossible stay is answered
    * without a request; the API applies the same rule and is the authority.
    */
-  async function findRooms(options: { silent?: boolean } = {}) {
-    const arrivalFault = arrivalProblem(arrival);
-    const departureFault = departureProblem(arrival, departure);
+  async function findRooms(
+    options: {
+      silent?: boolean;
+      /** Dates to search instead of the ones in the form, set in the same turn. */
+      dates?: { arrival: string; departure: string };
+      /** A room to choose for the person, if it is still free. */
+      preferRoom?: { id: string; name: string };
+    } = {},
+  ) {
+    const from = options.dates?.arrival ?? arrival;
+    const to = options.dates?.departure ?? departure;
+    const arrivalFault = arrivalProblem(from);
+    const departureFault = departureProblem(from, to);
 
     setArrivalError(arrivalFault);
     setDepartureError(departureFault);
@@ -334,7 +376,7 @@ function BookingsScreen() {
 
     setAvailability({ kind: 'searching' });
 
-    const result = await api.availability(businessId, arrival, departure);
+    const result = await api.availability(businessId, from, to);
 
     if (!result.ok) {
       setAvailability({
@@ -353,6 +395,22 @@ function BookingsScreen() {
 
     // A room that is no longer offered cannot stay selected.
     setRoomId((current) => (result.data.rooms.some((room) => room.id === current) ? current : ''));
+
+    // Picked on the calendar: chosen for them while it is still free, and the
+    // name is the next thing to type. Gone since the calendar was read: they
+    // are told, and the rooms that are left are what they see.
+    const preferred = options.preferRoom;
+    if (preferred) {
+      if (result.data.rooms.some((room) => room.id === preferred.id)) {
+        setRoomId(preferred.id);
+        requestAnimationFrame(() => guestInput.current?.focus());
+        return;
+      }
+      setRefused({
+        title: `${preferred.name} is no longer free`,
+        text: 'It was booked for some of those nights since the calendar was read. Pick another room below, or change the dates.',
+      });
+    }
 
     // Moves the keyboard to the rooms that just appeared - but not when this
     // ran by itself after a clash, where the person is reading a message
@@ -1436,4 +1494,37 @@ function phoneHint(value: string): string {
   return phone
     ? `Will message ${formatPhone(phone)}.`
     : 'Keep typing - that is not a full number yet.';
+}
+
+/**
+ * The stay the calendar asked for, if it is one the form could take: both
+ * dates real, at least one night, and not starting before today.
+ */
+function prefilledStay(
+  arrival: string | null,
+  departure: string | null,
+  today: string,
+): { arrival: string; departure: string } | null {
+  if (!arrival || !departure) return null;
+  if (arrivalProblem(arrival) || departureProblem(arrival, departure)) return null;
+  if (arrival < today) return null;
+
+  return { arrival, departure };
+}
+
+/**
+ * The room the calendar was pressed on, with its name for a message, or null
+ * when there was none or it is not this villa's. Read from the API, because
+ * the address bar names a room by id only.
+ */
+async function roomNamed(
+  businessId: string,
+  roomId: string | null,
+): Promise<{ id: string; name: string } | null> {
+  if (!roomId) return null;
+
+  const result = await api.workspaceRooms(businessId);
+  if (!result.ok) return null;
+
+  return result.data.rooms.find((room) => room.id === roomId) ?? null;
 }

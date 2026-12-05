@@ -6,7 +6,7 @@ hardcoded tenant. A second business can be onboarded from the sign-up screen.
 
 This milestone covers **accounts, businesses, teams, rooms, manual bookings,
 booking cancellation, iCal channel sync, guest check-in and check-out,
-WhatsApp guest messages and guest bills**. POS and subscriptions come later.
+a room timeline calendar, WhatsApp guest messages and guest bills**. POS and subscriptions come later.
 
 ## What is in here
 
@@ -316,6 +316,22 @@ Rules that the API enforces, not the interface:
     the bill stays final with its number.
   - Afterwards the sheet offers the thank-you message and the bill on
     WhatsApp.
+- **Room calendar.** **Calendar** in the sidebar shows every room down the
+  side and the days across (a week, two weeks or a month), with each stay as
+  a bar from its arrival afternoon to its departure morning, so a turnover
+  shares its day without overlapping.
+  - Colours say where a stay stands: direct or channel, in house, not checked
+    in by now, checked out. Tiles above give tonight's rooms, today's
+    arrivals and departures, and how full the view is.
+  - A stay opens a sheet with its check-in, check-out, bill, WhatsApp and
+    cancel. A free night opens the new-booking form with that room and night
+    filled in; if the room went in the meantime, the form says so and shows
+    what is left.
+  - It opens a day before today, so this morning's departures are on it.
+    Previous, next, Today and a date picker move it; the length is remembered
+    per browser; a phone shows a week that fits the screen.
+  - A failed refresh keeps the last calendar on screen with the time it was
+    read and a retry; only the newest of several quick moves is shown.
 - **WhatsApp guest messages (click-to-chat).** SeranDesk sends nothing
   itself: a WhatsApp button on the front desk and on each booking opens a
   sheet with the message written out, and "Open WhatsApp" opens the villa's
@@ -422,6 +438,7 @@ Rules that the API enforces, not the interface:
 | `GET /api/businesses/:businessId/bookings` | Member of that business. Upcoming stays, soonest arrival first. |
 | `GET /api/businesses/:businessId/bookings/day?date=` | Member of that business. One day's arrivals and departures; `date` defaults to today in the property's zone. |
 | `GET /api/businesses/:businessId/bookings/availability?arrival=&departure=` | Member of that business |
+| `GET /api/businesses/:businessId/bookings/calendar?from=&days=` | Member of that business. Every room and the confirmed stays holding a night in `[from, from + days)`; `from` defaults to today in the property's zone, `days` to 14 (1 to 62). |
 | `POST /api/businesses/:businessId/bookings` | Member of that business: Owner or Reception |
 | `POST /api/businesses/:businessId/bookings/:bookingId/cancel` | Member of that business: Owner or Reception |
 | `GET /api/businesses/:businessId/bookings/:bookingId/check-in` | Owner or Reception. The stay and its check-in record (`null` until then). |
@@ -509,7 +526,11 @@ departure, a balance refused without a note and kept with one, payments
 after check-out, an overpaid bill, a bill with no room charge, a balance that
 changed while the sheet was open, a never checked-in and a cancelled stay, a
 repeat and two desks at once making one check-out and one invoice, undo and
-check-out again, and another business's guest. Guest messages (`messages.e2e-spec.ts`)
+check-out again, and another business's guest. The calendar (`calendar.e2e-spec.ts`)
+covers every room in order, the default day, the half-open edges of the
+range, cancelled stays, another villa, the 62-day limit and bad input, a
+year end, Reception and a restaurant. The web app's calendar arithmetic has
+unit tests in `apps/web/lib/calendar.test.ts` (`npm test --workspace @serandesk/web`). Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
 on its form, the message notes, a cancelled stay, Reception and another
@@ -576,7 +597,8 @@ list, the front desk day, check-in and check-out. There is no amendment
 (an early check-out keeps the booked nights held),
 no rate plans, no guest profile carried between stays, no document scan
 or photo, and no
-calendar view. Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
+drag-and-drop on the calendar (moving a stay means cancelling and booking
+again). Cancelled stays are kept but not listed anywhere yet. The front desk offers today and tomorrow and no other day:
 it is the shift, not a diary. A turnover is shown, not tracked - there is no
 housekeeping state, so nothing on the screen claims a room has been cleaned.
 

@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
 import { optionalIsoDate, requireIsoDate } from '../common/dates.js';
@@ -11,7 +20,7 @@ import {
 } from '../common/validate.js';
 import { BusinessPolicy } from '../policies/business.policy.js';
 import { normalizePhone, PHONE_HINT } from '../common/phone.js';
-import { BookingsService } from './bookings.service.js';
+import { BookingsService, CALENDAR_MAX_DAYS } from './bookings.service.js';
 import { fieldError } from './messages.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 
@@ -98,6 +107,32 @@ export class BookingsController {
     const date = optionalIsoDate(dateParam, 'date');
 
     return this.bookings.listDay(businessId, date);
+  }
+
+  /**
+   * The room timeline: every room, and the stays in a stretch of days.
+   *
+   * `from` is the first day shown and defaults to today on the property's
+   * own calendar. `days` is how many, 14 unless asked, and at most two
+   * months, so one read can never ask the database for a year of stays.
+   * Either one present but wrong is a 400 with a sentence, not a quiet
+   * default: a desk shown a fortnight it did not ask for is worse than being
+   * told to try again.
+   */
+  @Can(BusinessPolicy, 'viewBookings', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Get('calendar')
+  async calendar(
+    @Param('businessId') businessIdParam: string,
+    @Query('from') fromParam?: string,
+    @Query('days') daysParam?: string,
+  ) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+    const from = optionalIsoDate(fromParam, 'from');
+    const days = calendarDays(daysParam);
+
+    return this.bookings.calendar(businessId, from, days);
   }
 
   /**
@@ -213,4 +248,25 @@ function optionalPhone(value: unknown): string | null {
   const phone = typeof value === 'string' ? normalizePhone(value) : null;
   if (!phone) throw fieldError('guestPhone', PHONE_HINT);
   return phone;
+}
+
+/**
+ * How many days the calendar reads: a whole number from 1 to two months.
+ * Absent or blank means a fortnight, what fits a laptop screen.
+ */
+function calendarDays(value: unknown): number {
+  if (value === undefined || value === null) return 14;
+  if (typeof value === 'string' && value.trim() === '') return 14;
+
+  // `?days=7&days=30` arrives as an array: refused, not guessed between.
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  const days = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+
+  if (!Number.isSafeInteger(days) || days < 1 || days > CALENDAR_MAX_DAYS) {
+    throw new BadRequestException(
+      `days: must be a whole number from 1 to ${CALENDAR_MAX_DAYS}`,
+    );
+  }
+
+  return days;
 }

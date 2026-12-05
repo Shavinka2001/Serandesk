@@ -15,6 +15,7 @@ import {
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service.js';
 import {
+  addDays,
   nightsBetween,
   toDateColumn,
   toIsoDate,
@@ -23,6 +24,9 @@ import {
 } from '../common/dates.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
+
+/** The longest stretch the calendar reads at once: two months. */
+export const CALENDAR_MAX_DAYS = 62;
 
 /** A room a guest can be put in, as the availability answer carries it. */
 export type AvailableRoom = {
@@ -229,6 +233,75 @@ export class BookingsService {
 
     return { timezone: business.timezone, today, date, arrivals, departures };
   }
+  /**
+   * The room timeline: every room, and every stay that holds a night in a
+   * stretch of days.
+   *
+   * The stretch is the half-open range `[from, from + days)`: `from` is the
+   * first night shown, and the day after the last one is not part of it. A
+   * stay is in it when it holds at least one of those nights, by the same
+   * half-open overlap the exclusion constraint uses, so a stay that left on
+   * `from` is not drawn and one that arrives on the last day is.
+   *
+   * Every room comes back, booked or not, in the order the rooms screen
+   * uses: an empty row is the answer the desk is looking for. Only CONFIRMED
+   * stays are drawn, because a cancelled one holds no nights.
+   *
+   * `from` defaults to today on the property's own calendar, and `today`
+   * comes back beside it so the screen marks the right column wherever the
+   * browser is. Both reads run together: they answer one question, and two
+   * round trips to Singapore would make the screen feel slow for nothing.
+   */
+  async calendar(
+    businessId: string,
+    requestedFrom: IsoDate | null,
+    days: number,
+  ): Promise<{
+    timezone: string;
+    today: IsoDate;
+    from: IsoDate;
+    to: IsoDate;
+    days: number;
+    rooms: AvailableRoom[];
+    bookings: BookingSummary[];
+  }> {
+    const business = await this.requireVillaBusiness(businessId);
+    const today = todayInZone(business.timezone);
+    const from = requestedFrom ?? today;
+    const to = addDays(from, days);
+    const villa = { businessId: business.id, kind: PropertyKind.VILLA };
+
+    const [rooms, rows] = await Promise.all([
+      this.prisma.room.findMany({
+        where: { property: villa },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, name: true },
+      }),
+      this.prisma.booking.findMany({
+        where: {
+          property: villa,
+          status: BookingStatus.CONFIRMED,
+          arrivalDate: { lt: toDateColumn(to) },
+          departureDate: { gt: toDateColumn(from) },
+        },
+        // Per room, in date order, so a row draws left to right. The guest
+        // name only keeps the order stable between refreshes.
+        orderBy: [{ roomId: 'asc' }, { arrivalDate: 'asc' }, { guestName: 'asc' }],
+        include: SUMMARY_INCLUDE,
+      }),
+    ]);
+
+    return {
+      timezone: business.timezone,
+      today,
+      from,
+      to,
+      days,
+      rooms,
+      bookings: rows.map(toSummary),
+    };
+  }
+
   /**
    * The rooms free for the whole stay.
    *
