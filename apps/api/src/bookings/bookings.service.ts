@@ -574,7 +574,13 @@ export class BookingsService {
           },
           tx,
         );
-      });
+      },
+      // A round trip per statement, to a database that may be a continent
+      // away, and the bill is opened in here too: the default five seconds
+      // is too close (see check-out). The work is a fixed handful of
+      // statements, so a longer ceiling only matters when the database is slow.
+      { maxWait: 10_000, timeout: 20_000 },
+    );
     } catch (error) {
       if (error instanceof Blocked && blocked) {
         throw new ConflictException(blockedSentence(room.name, blocked));
@@ -1016,7 +1022,13 @@ export class BookingsService {
             bill.room_amount !== null,
           billRepriced,
         };
-      });
+      },
+      // A round trip per statement, to a database that may be a continent
+      // away, and the bill is repriced in here too: the default five seconds
+      // is too close (see check-out). The work is a fixed handful of
+      // statements, so a longer ceiling only matters when the database is slow.
+      { maxWait: 10_000, timeout: 20_000 },
+    );
     } catch (error) {
       if (error instanceof Blocked && blocked) {
         throw new ConflictException(blockedSentence(roomName, blocked));
