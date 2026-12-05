@@ -161,7 +161,7 @@ API on every protected request:
 | Role | Level | May |
 | --- | --- | --- |
 | Platform Super Admin | platform | List businesses, suspend and activate them |
-| Owner | business | Everything Reception may, plus manage the team, add rooms and set up channel calendars |
+| Owner | business | Everything Reception may, plus manage the team, add rooms, set up channel calendars and read the reports |
 | Reception | business | Enter the workspace, see the business name and role, read the rooms, and take, read and cancel bookings |
 | Housekeeping | business | Enter a villa's workspace, read the rooms, and read and move rooms along the housekeeping board. Nothing about guests: no bookings, bills, messages or prices |
 
@@ -396,6 +396,24 @@ Rules that the API enforces, not the interface:
     when inviting. The board names no guests, and the API refuses that role
     the bookings, bills, messages and prices; its menu holds the board alone,
     and any other address in the workspace takes it there.
+- **Reports.** **Reports** in the sidebar, for the Owner of a villa, is one
+  month in figures: occupancy, revenue, the average nightly rate (ADR) and
+  revenue per room night (RevPAR), each beside the month before.
+  - Counted the way hotels count: a night belongs to the month it is slept
+    in, and a stay's room charge is split across its nights, so a stay over
+    the turn of a month counts in both. A night off sale is taken out of
+    what could be sold. A dollar charge counts in rupees at the rate its bill
+    was finalised at, or today's rate while it is open. Room charges a
+    channel collected count as revenue and are shown apart. Extras count on
+    the day they were added; money received on the day it came in.
+  - A stay with no room charge yet is not guessed at: the page says how
+    many stays and nights the revenue leaves out, and where to fix it.
+  - A chart of rooms sold each night (hover, tap or arrow keys to read a
+    night, or show it as a table), where the nights came from, each room's
+    occupancy and revenue, and the money received by method.
+  - The month is in the address (`?month=2026-11`), so Back, reload and a
+    shared link open the same month. **Download CSV** gives the whole month
+    to the accountant.
 - **Room blocks.** A room is taken off sale without a guest - maintenance,
   the owner's use, or something else with a note - from the calendar's
   chosen nights or its **Block nights** button. Owner and Reception both may.
@@ -550,6 +568,7 @@ Rules that the API enforces, not the interface:
 | `POST .../exchange-rate/refresh` · `PUT` · `DELETE .../exchange-rate/house` | Owner. Fetches the market rate now; sets or clears the house rate. |
 | `GET /api/businesses/:businessId/bookings/:bookingId/bill` | Owner or Reception. The stay's bill, made on first read. |
 | `PUT .../bill/room` · `POST .../bill/lines` · `DELETE .../bill/lines/:lineId` | Owner or Reception, while the bill is open. `PUT .../bill/room` takes `{ amount?, currency?, collectedBy? }`, or `{ usePrices: true }` to price the room charge from the room prices (409 when a night has no price). |
+| `GET /api/businesses/:businessId/reports?month=YYYY-MM` | Owner, of a villa. One month (this one on the villa's calendar when `month` is absent): `occupancy`, `revenue` (room, extras, ADR, RevPAR, villa- and channel-collected, and the stays it leaves out), `payments` by method, `stays`, `sources`, `byRoom`, `daily`, and the month before's headline figures as `previous`. Money in rupee cents. A bad month is a 400. |
 | `GET /api/businesses/:businessId/housekeeping` | Owner, Reception or Housekeeping, of a villa. `{ board: { today, timezone, rooms } }`: each room's `status` (`DIRTY`, `CLEANING`, `CLEAN`), who changed it and when, its `note`, and today's `leaving`, `arriving`, `occupied`, `staying`, `blocked` and `nextArrival`. No guest names. |
 | `PATCH /api/businesses/:businessId/housekeeping/rooms/:roomId` | Owner, Reception or Housekeeping. `{ status?, from?, note? }`; a different status than `from` now is a 409 naming who changed it. A note is at most 200 characters; `""` or `null` clears it. Answers `{ board, changed }`. |
 | `GET /api/businesses/:businessId/room-prices` | Owner or Reception. The currency, each room's `nightlyRate`, and the seasons with their prices. |
@@ -651,7 +670,14 @@ room to clean, moving a room along, a change somebody else made first
 refused with their name, notes trimmed, kept and cleared, field checks,
 another villa's rooms and a restaurant, and the Housekeeping role reaching
 the board and refused every route that names a guest. The board's order and
-wording are unit tested in `apps/web/lib/housekeeping.test.ts`. The web app's calendar arithmetic has
+wording are unit tested in `apps/web/lib/housekeeping.test.ts`. Reports
+(`reports.e2e-spec.ts`) cover a month added up by hand - a stay split
+across two months, a block, a dollar charge at the villa's rate, a channel's
+share, a stay with no charge and a cancelled one - this month's extras,
+payments and cancellations, and the Owner-only, villa-only and bad-month
+refusals. The counting rules are unit tested in
+`apps/api/src/reports/report.spec.ts`, and the page's wording, deltas and
+CSV in `apps/web/lib/reports.test.ts`. The web app's calendar arithmetic has
 unit tests in `apps/web/lib/calendar.test.ts` (`npm test --workspace @serandesk/web`). Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
@@ -726,7 +752,9 @@ drag-to-move on a touch screen (the stay's sheet changes it there), and a block'
 it is the shift, not a diary. Housekeeping has three states and a note: no
 inspections, no linen or minibar counts, no daily service for a room that is
 lived in (it can be moved along by hand), and nothing is sent to anyone's
-phone; the board is read, not pushed.
+phone; the board is read, not pushed. Reports are one month at a time, in
+rupees: no custom date ranges, no year view, no forecast, no commission or
+tax figures, and every room counts for the whole month whenever it was added.
 
 **Channel sync is iCal only.** iCal carries dates and nothing else: an
 imported stay is named "Airbnb booking" and so on, with no guest name, price

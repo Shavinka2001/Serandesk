@@ -422,6 +422,57 @@ export type HousekeepingBoard = {
   rooms: HousekeepingRoom[];
 };
 
+/** One month of a villa in figures; money in rupee cents. */
+export type MonthReport = {
+  month: string;
+  from: string;
+  to: string;
+  days: number;
+  phase: 'past' | 'current' | 'future';
+  currency: 'LKR';
+  timezone: string;
+  rate: number | null;
+  rooms: number;
+  occupancy: {
+    roomNights: number;
+    blockedNights: number;
+    sellableNights: number;
+    soldNights: number;
+    rate: number | null;
+  };
+  revenue: {
+    room: number;
+    extras: number;
+    total: number;
+    adr: number | null;
+    revpar: number | null;
+    collectedByVilla: number;
+    collectedByChannel: number;
+    unpriced: { stays: number; nights: number; needRate: number };
+  };
+  payments: { total: number; byMethod: Record<PaymentMethod, number> };
+  stays: { count: number; arrivals: number; averageNights: number | null; cancellations: number };
+  sources: { source: BookingSource; stays: number; nights: number; revenue: number; share: number }[];
+  byRoom: {
+    id: string;
+    name: string;
+    soldNights: number;
+    blockedNights: number;
+    occupancy: number | null;
+    revenue: number;
+  }[];
+  daily: { date: string; sold: number; blocked: number }[];
+  previous: {
+    month: string;
+    occupancy: number | null;
+    soldNights: number;
+    roomRevenue: number;
+    total: number;
+    adr: number | null;
+    revpar: number | null;
+  };
+};
+
 async function call<T>(
   path: string,
   init: { method?: string; body?: unknown; keepalive?: boolean; raw?: Blob } = {},
@@ -846,6 +897,12 @@ export const api = {
 
   clearHouseRate: (businessId: string) =>
     call<{ rate: RateView }>(`/businesses/${businessId}/exchange-rate/house`, { method: 'DELETE' }),
+
+  /** Owner only. `month` is "2026-12"; absent is this month on the villa's calendar. */
+  report: (businessId: string, month?: string) =>
+    call<MonthReport>(
+      `/businesses/${businessId}/reports${month ? `?month=${encodeURIComponent(month)}` : ''}`,
+    ),
 
   /** Every room, whether it is ready, and what today means for it. No guest names. */
   housekeeping: (businessId: string) =>

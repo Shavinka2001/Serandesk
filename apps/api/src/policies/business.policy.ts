@@ -245,6 +245,15 @@ export class BusinessPolicy {
     return membership?.role === MembershipRole.OWNER;
   }
 
+  /**
+   * Only an Owner reads the reports: the villa's takings, room by room and
+   * channel by channel, are the owner's business, not the desk's.
+   */
+  async viewReports(user: AuthUser | null, businessId: string): Promise<boolean> {
+    const membership = await this.activeMembership(user, businessId);
+    return membership?.role === MembershipRole.OWNER;
+  }
+
   /** Only an Owner may list, invite, resend, cancel or remove team members. */
   async manageTeam(user: AuthUser | null, businessId: string): Promise<boolean> {
     const membership = await this.activeMembership(user, businessId);

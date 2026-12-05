@@ -170,6 +170,7 @@ type NavItem = {
     | 'messages'
     | 'menu'
     | 'team'
+    | 'reports'
     | 'settings';
   group: NavGroup;
 };
@@ -232,6 +233,9 @@ function navigationFor(
   }
 
   if (canManageTeam(role)) {
+    if (hasRooms(business.type)) {
+      items.push({ href: `${base}/reports`, label: 'Reports', icon: 'reports', group: 'admin' });
+    }
     items.push({ href: `/app/${businessId}/team`, label: 'Team', icon: 'team', group: 'admin' });
     items.push({
       href: `/app/${businessId}/settings`,
@@ -299,6 +303,12 @@ function NavIcon({ icon }: { icon: NavItem['icon'] | 'platform' }) {
           <path d="M6.2 9.4h5.6l1.6 7.4H4.6z" />
           <path d="M7.6 12.6l-.5 4.2M10.4 12.6l.3 4.2" />
           <path d="M15.2 4.6l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" />
+        </>
+      )}
+      {icon === 'reports' && (
+        <>
+          <path d="M3.5 16.5h13" />
+          <path d="M5.5 13.5v-3M9 13.5V6.5M12.5 13.5v-5M16 13.5V4" />
         </>
       )}
       {icon === 'messages' && (
@@ -737,7 +747,7 @@ function PropertyName({
 }
 
 /** Screens that use the whole canvas beside the sidebar instead of a column. */
-const FULL_WIDTH_PATHS = ['', '/calendar', '/rooms', '/team', '/bookings', '/messages', '/menu', '/settings', '/housekeeping'];
+const FULL_WIDTH_PATHS = ['', '/calendar', '/rooms', '/team', '/bookings', '/messages', '/menu', '/settings', '/housekeeping', '/reports'];
 
 /**
  * The villa's own mark beside its name: its logo when it has one, otherwise

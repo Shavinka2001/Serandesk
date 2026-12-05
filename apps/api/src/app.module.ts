@@ -16,6 +16,7 @@ import { PlatformModule } from './platform/platform.module.js';
 import { PoliciesModule } from './policies/policies.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { PropertiesModule } from './properties/properties.module.js';
+import { ReportsModule } from './reports/reports.module.js';
 import { RoomsModule } from './rooms/rooms.module.js';
 import { TeamModule } from './team/team.module.js';
 
@@ -86,6 +87,7 @@ import { TeamModule } from './team/team.module.js';
     BookingsModule,
     BillingModule,
     ChannelsModule,
+    ReportsModule,
     DevModule,
   ],
 })
