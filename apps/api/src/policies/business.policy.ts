@@ -254,6 +254,16 @@ export class BusinessPolicy {
     return membership?.role === MembershipRole.OWNER;
   }
 
+  /**
+   * Only an Owner reads the activity log: who did what, money and team
+   * changes included. It is how an owner checks on the desk, so the desk
+   * does not read it.
+   */
+  async viewActivity(user: AuthUser | null, businessId: string): Promise<boolean> {
+    const membership = await this.activeMembership(user, businessId);
+    return membership?.role === MembershipRole.OWNER;
+  }
+
   /** Only an Owner may list, invite, resend, cancel or remove team members. */
   async manageTeam(user: AuthUser | null, businessId: string): Promise<boolean> {
     const membership = await this.activeMembership(user, businessId);

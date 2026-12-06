@@ -473,6 +473,54 @@ export type MonthReport = {
   };
 };
 
+/** A stay that was cancelled, kept as a record. Money in rupee cents. */
+export type CancelledStay = {
+  id: string;
+  guestName: string;
+  room: { id: string; name: string };
+  arrival: string;
+  departure: string;
+  nights: number;
+  source: BookingSource;
+  channelReference: string | null;
+  cancelledAt: string;
+  cancelledBy: { id: string; name: string } | null;
+  withdrawnByChannel: boolean;
+  bookedAt: string;
+  bookedBy: { id: string; name: string } | null;
+  paid: number;
+  invoiceNumber: string | null;
+};
+
+export type CancelledList = {
+  timezone: string;
+  total: number;
+  bookings: CancelledStay[];
+  nextCursor: string | null;
+};
+
+export type ActivityKind = 'bookings' | 'money' | 'rooms' | 'team' | 'settings';
+
+/** One line of the activity log. `details` holds only the fields chosen for `action`. */
+export type ActivityEntry = {
+  id: string;
+  action: string;
+  at: string;
+  actor: { id: string; name: string } | null;
+  automatic: boolean;
+  booking: { id: string; guestName: string; status: 'CONFIRMED' | 'CANCELLED' } | null;
+  room: { id: string; name: string } | null;
+  target: { name: string | null; email: string | null } | null;
+  details: Record<string, string | number | boolean | null>;
+};
+
+export type ActivityPage = {
+  timezone: string;
+  entries: ActivityEntry[];
+  nextCursor: string | null;
+  people: { id: string; name: string }[];
+};
+
 async function call<T>(
   path: string,
   init: { method?: string; body?: unknown; keepalive?: boolean; raw?: Blob } = {},
@@ -897,6 +945,28 @@ export const api = {
 
   clearHouseRate: (businessId: string) =>
     call<{ rate: RateView }>(`/businesses/${businessId}/exchange-rate/house`, { method: 'DELETE' }),
+
+  /** Owner and Reception. Latest cancellation first; `q` a name or confirmation number. */
+  cancelledStays: (businessId: string, options: { q?: string; cursor?: string | null } = {}) => {
+    const query = new URLSearchParams();
+    if (options.q) query.set('q', options.q);
+    if (options.cursor) query.set('cursor', options.cursor);
+    const suffix = query.size ? `?${query}` : '';
+    return call<CancelledList>(`/businesses/${businessId}/bookings/cancelled${suffix}`);
+  },
+
+  /** Owner only. Newest first; filter by `kind` and by the `person` who did it. */
+  activity: (
+    businessId: string,
+    options: { kind?: ActivityKind | null; person?: string | null; cursor?: string | null } = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (options.kind) query.set('kind', options.kind);
+    if (options.person) query.set('person', options.person);
+    if (options.cursor) query.set('cursor', options.cursor);
+    const suffix = query.size ? `?${query}` : '';
+    return call<ActivityPage>(`/businesses/${businessId}/activity${suffix}`);
+  },
 
   /** Owner only. `month` is "2026-12"; absent is this month on the villa's calendar. */
   report: (businessId: string, month?: string) =>

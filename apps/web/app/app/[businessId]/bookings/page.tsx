@@ -638,7 +638,12 @@ function BookingsScreen() {
         hint="Arrivals still to come, and guests in the villa now."
         action={
           mayBook && !formOpen ? (
-            <Button onClick={openForm}>New booking</Button>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+              <ButtonLink href={`/app/${businessId}/bookings/cancelled`} variant="secondary">
+                Cancelled stays
+              </ButtonLink>
+              <Button onClick={openForm}>New booking</Button>
+            </div>
           ) : mayBook ? (
             <Button
               variant="secondary"

@@ -161,7 +161,7 @@ API on every protected request:
 | Role | Level | May |
 | --- | --- | --- |
 | Platform Super Admin | platform | List businesses, suspend and activate them |
-| Owner | business | Everything Reception may, plus manage the team, add rooms, set up channel calendars and read the reports |
+| Owner | business | Everything Reception may, plus manage the team, add rooms, set up channel calendars, read the reports and read the activity log |
 | Reception | business | Enter the workspace, see the business name and role, read the rooms, and take, read and cancel bookings |
 | Housekeeping | business | Enter a villa's workspace, read the rooms, and read and move rooms along the housekeeping board. Nothing about guests: no bookings, bills, messages or prices |
 
@@ -414,6 +414,21 @@ Rules that the API enforces, not the interface:
   - The month is in the address (`?month=2026-11`), so Back, reload and a
     shared link open the same month. **Download CSV** gives the whole month
     to the accountant.
+- **Cancelled stays.** **Cancelled stays** on the Bookings screen lists
+  every cancelled booking, latest first, for the Owner and Reception: the
+  room and dates, who cancelled it and when (or that the channel withdrew
+  it), who booked it, and any money paid before it was cancelled, to refund
+  or keep. Search by the guest's name or the channel's confirmation number;
+  25 at a time. It reads; a cancellation is not undone here.
+- **Activity.** **Activity** in the sidebar, for the Owner, is everything
+  done in the workspace, newest first, under the day it happened: who took,
+  changed and cancelled which stay, took which payment, finalised which bill,
+  marked which room, changed the prices, the team or the settings - each as
+  a sentence ("Nimal Desk took a payment from Asha Perera · LKR 2,500.50 ·
+  Cash"). Filter by kind (bookings, money, rooms, team, settings) and by who
+  did it; both live in the address. It reads the audit trail each change
+  already writes in its own transaction, and shows only the fields chosen
+  for each kind of change, never the raw record.
 - **Room blocks.** A room is taken off sale without a guest - maintenance,
   the owner's use, or something else with a note - from the calendar's
   chosen nights or its **Block nights** button. Owner and Reception both may.
@@ -568,6 +583,8 @@ Rules that the API enforces, not the interface:
 | `POST .../exchange-rate/refresh` · `PUT` · `DELETE .../exchange-rate/house` | Owner. Fetches the market rate now; sets or clears the house rate. |
 | `GET /api/businesses/:businessId/bookings/:bookingId/bill` | Owner or Reception. The stay's bill, made on first read. |
 | `PUT .../bill/room` · `POST .../bill/lines` · `DELETE .../bill/lines/:lineId` | Owner or Reception, while the bill is open. `PUT .../bill/room` takes `{ amount?, currency?, collectedBy? }`, or `{ usePrices: true }` to price the room charge from the room prices (409 when a night has no price). |
+| `GET /api/businesses/:businessId/bookings/cancelled?q=&cursor=&limit=` | Owner or Reception, of a villa. Cancelled stays, latest cancellation first: `{ timezone, total, bookings, nextCursor }`. `q` searches the guest's name and the confirmation number; `limit` 1-100, 25 unless asked. |
+| `GET /api/businesses/:businessId/activity?kind=&person=&cursor=&limit=` | Owner. The activity log, newest first: `{ timezone, entries, nextCursor, people }`. Each entry names its `actor`, the `booking` and `room` it was about, a `target` person, and `details` chosen for its `action`. `kind` is bookings, money, rooms, team or settings; `person` a user id; `limit` 1-100, 50 unless asked. |
 | `GET /api/businesses/:businessId/reports?month=YYYY-MM` | Owner, of a villa. One month (this one on the villa's calendar when `month` is absent): `occupancy`, `revenue` (room, extras, ADR, RevPAR, villa- and channel-collected, and the stays it leaves out), `payments` by method, `stays`, `sources`, `byRoom`, `daily`, and the month before's headline figures as `previous`. Money in rupee cents. A bad month is a 400. |
 | `GET /api/businesses/:businessId/housekeeping` | Owner, Reception or Housekeeping, of a villa. `{ board: { today, timezone, rooms } }`: each room's `status` (`DIRTY`, `CLEANING`, `CLEAN`), who changed it and when, its `note`, and today's `leaving`, `arriving`, `occupied`, `staying`, `blocked` and `nextArrival`. No guest names. |
 | `PATCH /api/businesses/:businessId/housekeeping/rooms/:roomId` | Owner, Reception or Housekeeping. `{ status?, from?, note? }`; a different status than `from` now is a 409 naming who changed it. A note is at most 200 characters; `""` or `null` clears it. Answers `{ board, changed }`. |
@@ -677,7 +694,14 @@ share, a stay with no charge and a cancelled one - this month's extras,
 payments and cancellations, and the Owner-only, villa-only and bad-month
 refusals. The counting rules are unit tested in
 `apps/api/src/reports/report.spec.ts`, and the page's wording, deltas and
-CSV in `apps/web/lib/reports.test.ts`. The web app's calendar arithmetic has
+CSV in `apps/web/lib/reports.test.ts`. Cancelled stays and activity
+(`activity.e2e-spec.ts`) cover the order, who cancelled and what was paid,
+a channel's withdrawal, search, paging with nothing repeated or skipped,
+every line of a booking's life in the log, the kind and person filters,
+the raw metadata kept off the screen, and the Owner-only, desk-only and
+other-business refusals; which fields each action shows, and the cursor, in
+`apps/api/src/activity/activity.spec.ts`, and the sentences in
+`apps/web/lib/activity.test.ts`. The web app's calendar arithmetic has
 unit tests in `apps/web/lib/calendar.test.ts` (`npm test --workspace @serandesk/web`). Guest messages (`messages.e2e-spec.ts`)
 cover the standard and reworded wording, a reset, refused blanks, the
 number at booking, on the stay and from check-in, the database's own check
@@ -755,6 +779,9 @@ lived in (it can be moved along by hand), and nothing is sent to anyone's
 phone; the board is read, not pushed. Reports are one month at a time, in
 rupees: no custom date ranges, no year view, no forecast, no commission or
 tax figures, and every room counts for the whole month whenever it was added.
+The activity log starts with what was recorded: a stay's guest is named as
+it is now, a channel's imported stay is named by its room, and there is no
+export or search in it yet.
 
 **Channel sync is iCal only.** iCal carries dates and nothing else: an
 imported stay is named "Airbnb booking" and so on, with no guest name, price

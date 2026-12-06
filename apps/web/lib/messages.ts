@@ -36,6 +36,8 @@ export type Context =
   | 'room-prices'
   | 'housekeeping'
   | 'reports'
+  | 'cancelled'
+  | 'activity'
   | 'tidy-room'
   | 'save-prices'
   | 'save-season'
@@ -84,6 +86,8 @@ const FALLBACK: Record<Context, string> = {
   'room-prices': 'We could not load the room prices just now.',
   housekeeping: 'We could not load the rooms just now.',
   reports: 'We could not load the report just now.',
+  cancelled: 'We could not load the cancelled stays just now.',
+  activity: 'We could not load the activity just now.',
   'tidy-room': 'We could not save that just now. Nothing was changed: try again in a moment.',
   'save-prices': 'We could not save the prices just now. Nothing was changed: try again in a moment.',
   'save-season': 'We could not save that season just now. Nothing was changed: try again in a moment.',

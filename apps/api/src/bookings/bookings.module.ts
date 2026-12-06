@@ -3,6 +3,7 @@ import { BillingModule } from '../billing/billing.module.js';
 import { PoliciesModule } from '../policies/policies.module.js';
 import { BookingsController } from './bookings.controller.js';
 import { BookingsService } from './bookings.service.js';
+import { CancelledStaysService } from './cancelled-stays.service.js';
 import { CheckInController } from './check-in.controller.js';
 import { CheckInService } from './check-in.service.js';
 import { CheckOutController } from './check-out.controller.js';
@@ -30,6 +31,7 @@ import { RoomBlocksService } from './room-blocks.service.js';
   ],
   providers: [
     BookingsService,
+    CancelledStaysService,
     CheckInService,
     CheckOutService,
     MessagesService,

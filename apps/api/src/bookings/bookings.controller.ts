@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
 import { Can } from '@nestjs/authorization';
+import { decodeCursor, readLimit } from '../common/cursor.js';
 import { optionalIsoDate, requireIsoDate } from '../common/dates.js';
 import {
   optionalEnum,
@@ -22,6 +23,7 @@ import {
 import { BusinessPolicy } from '../policies/business.policy.js';
 import { normalizePhone, PHONE_HINT } from '../common/phone.js';
 import { BookingsService, CALENDAR_MAX_DAYS, type StayChange } from './bookings.service.js';
+import { CancelledStaysService } from './cancelled-stays.service.js';
 import { fieldError } from './messages.service.js';
 import type { AuthUser } from '../auth/auth.types.js';
 
@@ -60,7 +62,41 @@ const BOOKING_SOURCES = [
  */
 @Controller('businesses/:businessId/bookings')
 export class BookingsController {
-  constructor(private readonly bookings: BookingsService) {}
+  constructor(
+    private readonly bookings: BookingsService,
+    private readonly cancelledStays: CancelledStaysService,
+  ) {}
+
+  /**
+   * The cancelled stays, latest cancellation first: `?q=` a guest's name or a
+   * channel's confirmation number, `?cursor=` from the page before, and
+   * `?limit=` up to 100 (25 unless asked). Owner and Reception: a guest
+   * ringing about the stay they cancelled rings the desk.
+   */
+  @Can(BusinessPolicy, 'viewBookings', (context) => [
+    context.switchToHttp().getRequest().params.businessId,
+  ])
+  @Get('cancelled')
+  async cancelled(
+    @Param('businessId') businessIdParam: string,
+    @Query('q') searchParam?: unknown,
+    @Query('cursor') cursorParam?: unknown,
+    @Query('limit') limitParam?: unknown,
+  ) {
+    const businessId = requireUuid(businessIdParam, 'businessId');
+    if (searchParam !== undefined && typeof searchParam !== 'string') {
+      throw new BadRequestException('q: send one search, as text.');
+    }
+    const search = (searchParam ?? '').trim();
+    if (search.length > 100) {
+      throw new BadRequestException('q: keep the search to 100 characters.');
+    }
+    return this.cancelledStays.list(businessId, {
+      search: search || null,
+      cursor: decodeCursor(cursorParam),
+      limit: readLimit(limitParam, 25, 100),
+    });
+  }
 
   /**
    * The stays that have not finished yet, soonest arrival first.
