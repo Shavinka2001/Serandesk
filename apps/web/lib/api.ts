@@ -710,6 +710,8 @@ export const api = {
       date: string;
       arrivals: Booking[];
       departures: Booking[];
+      /** Guests mid-stay: arrived before the day and leaving after it. */
+      staying: Booking[];
     }>(
       `/businesses/${businessId}/bookings/day` + (date ? `?date=${encodeURIComponent(date)}` : ''),
     ),

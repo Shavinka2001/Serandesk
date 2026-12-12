@@ -158,7 +158,7 @@ describe('the front desk day', () => {
       expect(response.body.arrivals).toEqual([]);
     });
 
-    it('leaves a guest already in the villa out of both lists mid-stay', async () => {
+    it('lists a guest mid-stay as staying, and in neither of the other lists', async () => {
       await book(villa.client, villa.businessId, {
         roomId: villa.rooms[0].id,
         guestName: 'Nimali Perera',
@@ -166,13 +166,37 @@ describe('the front desk day', () => {
         departure: MAR_4,
       });
 
-      // The 2nd and the 3rd are both nights of this stay. Neither is a day
-      // anything happens at the desk, and the screen must not invent one.
+      // The 2nd and the 3rd are both nights of this stay. Nobody arrives or
+      // leaves, but the guest is in the villa and the desk needs to see them.
       for (const date of [MAR_2, MAR_3]) {
         const response = await villa.client.get(day(villa.businessId, date));
         expect(response.body.arrivals).toEqual([]);
         expect(response.body.departures).toEqual([]);
+        expect(names(response.body.staying)).toEqual(['Nimali Perera']);
       }
+
+      // On the first and last day the stay is an arrival or a departure, and
+      // is not counted as staying too.
+      const first = await villa.client.get(day(villa.businessId, MAR_1));
+      expect(first.body.staying).toEqual([]);
+      const last = await villa.client.get(day(villa.businessId, MAR_4));
+      expect(last.body.staying).toEqual([]);
+    });
+
+    it('leaves a cancelled stay out of the staying list', async () => {
+      const booking = await book(villa.client, villa.businessId, {
+        roomId: villa.rooms[0].id,
+        guestName: 'Gone Away',
+        arrival: MAR_1,
+        departure: MAR_4,
+      });
+      const cancelled = await villa.client.post(
+        `/businesses/${villa.businessId}/bookings/${booking.id}/cancel`,
+      );
+      expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
+
+      const response = await villa.client.get(day(villa.businessId, MAR_2));
+      expect(response.body.staying).toEqual([]);
     });
 
     it('carries the guest, the room and the source on every entry', async () => {
@@ -217,6 +241,7 @@ describe('the front desk day', () => {
       expect(response.body.date).toBe(MAR_6);
       expect(response.body.arrivals).toEqual([]);
       expect(response.body.departures).toEqual([]);
+      expect(response.body.staying).toEqual([]);
     });
 
     it('orders both lists by room, so a turnover reads as one room', async () => {
@@ -305,6 +330,7 @@ describe('the front desk day', () => {
 
       expect(response.body.arrivals).toHaveLength(1);
       expect(response.body.departures).toHaveLength(1);
+      expect(response.body.staying).toEqual([]);
 
       const ids = [...response.body.arrivals, ...response.body.departures].map(
         (entry: { id: string }) => entry.id,

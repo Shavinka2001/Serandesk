@@ -207,8 +207,13 @@ export class BookingsService {
    *   - a stay whose `arrival` is that day is an arrival;
    *   - a stay whose `departure` is that day is a departure.
    *
-   * A stay can never be both, because a booking is at least one night, so no
-   * row is counted twice. The same *room* can be in both, which is a
+   * A stay that arrived before that day and leaves after it is `staying`:
+   * a guest mid-stay, who neither arrives nor leaves but is in the villa,
+   * and whom the desk still needs to see - for the bill, a message, or a
+   * check-in that never happened.
+   *
+   * A stay can never be both an arrival and a departure, because a booking
+   * is at least one night, so no row is counted twice. The same *room* can be in both, which is a
    * turnover: one guest out and another in on the same day. Both are returned
    * in full rather than collapsed, because the desk has to clean between them
    * and needs the two names.
@@ -228,6 +233,7 @@ export class BookingsService {
     date: IsoDate;
     arrivals: BookingSummary[];
     departures: BookingSummary[];
+    staying: BookingSummary[];
   }> {
     const business = await this.requireVillaBusiness(businessId);
     const today = todayInZone(business.timezone);
@@ -242,7 +248,12 @@ export class BookingsService {
         property: { businessId: business.id, kind: PropertyKind.VILLA },
         // Nobody arrives or leaves on a cancelled stay.
         status: BookingStatus.CONFIRMED,
-        OR: [{ arrivalDate: column }, { departureDate: column }],
+        OR: [
+          { arrivalDate: column },
+          { departureDate: column },
+          // Mid-stay: arrived before this day and leaving after it.
+          { arrivalDate: { lt: column }, departureDate: { gt: column } },
+        ],
       },
       // Room order, because a day at the desk is worked room by room: a
       // turnover is two entries about one room, and this is what puts them
@@ -254,14 +265,16 @@ export class BookingsService {
 
     const arrivals: BookingSummary[] = [];
     const departures: BookingSummary[] = [];
+    const staying: BookingSummary[] = [];
 
     for (const row of rows) {
       const booking = toSummary(row);
       if (booking.arrival === date) arrivals.push(booking);
-      if (booking.departure === date) departures.push(booking);
+      else if (booking.departure === date) departures.push(booking);
+      else staying.push(booking);
     }
 
-    return { timezone: business.timezone, today, date, arrivals, departures };
+    return { timezone: business.timezone, today, date, arrivals, departures, staying };
   }
   /**
    * The room timeline: every room, and every stay that holds a night in a

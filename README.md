@@ -234,6 +234,10 @@ Rules that the API enforces, not the interface:
   calendar and offering tomorrow beside it. A stay starting that day is an
   arrival, a stay ending that day is a departure, and a stay can never be
   both, because a booking is at least one night.
+- Below them, **In house** lists everyone else in the villa that day: guests
+  who arrived on an earlier day and leave on a later one. Each has the bill,
+  WhatsApp, the check-in details, and a quiet **Check out** for leaving early;
+  a guest mid-stay nobody checked in can be checked in from here today.
 - A room with a guest out and a guest in on the same day is a **turnover**, and
   both names are shown rather than a count, because the room has to be cleaned
   between two named people.
@@ -575,7 +579,7 @@ Rules that the API enforces, not the interface:
 | `GET /api/businesses/:businessId/rooms` | Member of that business. Read-only. |
 | `POST /api/businesses/:businessId/rooms` | Owner of that business |
 | `GET /api/businesses/:businessId/bookings` | Owner or Reception. Upcoming stays, soonest arrival first. |
-| `GET /api/businesses/:businessId/bookings/day?date=` | Owner or Reception. One day's arrivals and departures; `date` defaults to today in the property's zone. |
+| `GET /api/businesses/:businessId/bookings/day?date=` | Owner or Reception. One day's `arrivals`, `departures`, and the guests `staying` (arrived before it, leaving after it); `date` defaults to today in the property's zone. |
 | `GET /api/businesses/:businessId/bookings/availability?arrival=&departure=` | Owner or Reception |
 | `GET /api/businesses/:businessId/bookings/calendar?from=&days=` | Owner or Reception. Every room, and the confirmed stays and room blocks holding a night in `[from, from + days)`; `from` defaults to today in the property's zone, `days` to 14 (1 to 62). |
 | `POST /api/businesses/:businessId/room-blocks` | Owner or Reception. `{ roomId, start, end, reason, note?, requestKey }` takes `[start, end)` off sale; `reason` is `MAINTENANCE`, `OWNER_USE` or `OTHER` (which needs a note). 409 over a guest or another block. |

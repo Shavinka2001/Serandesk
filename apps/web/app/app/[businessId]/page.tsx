@@ -96,6 +96,8 @@ type DayState =
       timezone: string;
       arrivals: Booking[];
       departures: Booking[];
+      /** Guests in the villa who neither arrive nor leave that day. */
+      staying: Booking[];
     }
   | { kind: 'failed'; message: string; retryable: boolean };
 
@@ -176,6 +178,7 @@ function FrontDesk() {
             ...current,
             arrivals: current.arrivals.map((entry) => (entry.id === saved.id ? saved : entry)),
             departures: current.departures.map((entry) => (entry.id === saved.id ? saved : entry)),
+            staying: current.staying.map((entry) => (entry.id === saved.id ? saved : entry)),
           }
         : current,
     );
@@ -201,6 +204,8 @@ function FrontDesk() {
           timezone: result.data.timezone,
           arrivals: result.data.arrivals,
           departures: result.data.departures,
+          // An API from before this list existed sends none.
+          staying: result.data.staying ?? [],
         };
       }
 
@@ -306,7 +311,7 @@ function FrontDesk() {
     <>
       <PageHeader
         title="Front desk"
-        hint="Arrivals and departures on the villa’s own calendar."
+        hint="Arrivals, departures and the guests staying, on the villa’s own calendar."
         action={action}
       />
 
@@ -323,7 +328,8 @@ function FrontDesk() {
           a phone the two lists are a long way apart. */}
       <p aria-live="polite" className="sr-only">
         {`${formatStayDate(state.date)}: ${countLabel(state.arrivals.length, 'arrival')}, ` +
-          `${countLabel(state.departures.length, 'departure')}.`}
+          `${countLabel(state.departures.length, 'departure')}, ` +
+          `${countLabel(state.staying.length, 'guest')} staying.`}
       </p>
 
       {turnovers.length > 0 && (
@@ -375,6 +381,22 @@ function FrontDesk() {
           onBill={setBilling}
         />
       </div>
+
+      {/* Everyone else in the villa: arrived on an earlier day, leaving on a
+          later one. Below the day's comings and goings, which are what the
+          shift is planned around. */}
+      <DayList
+        heading="In house"
+        bookings={state.staying}
+        when={when}
+        turnoverRoomIds={turnoverRoomIds}
+        direction="staying"
+        // A guest mid-stay who was never checked in can still be, today.
+        onCheckIn={showing === 'today' ? setCheckingIn : undefined}
+        onCheckOut={setCheckingOut}
+        onMessage={openMessaging}
+        onBill={setBilling}
+      />
 
       <p className="text-sm text-ink-soft">
         <TextLink href={`/app/${businessId}/bookings`}>See every upcoming booking</TextLink>
@@ -500,6 +522,9 @@ function DaySwitch({
  * shows a failure instead — so "No arrivals today" always means the villa is
  * quiet and never that the screen does not know.
  */
+/** Which part of the day a guest is in. */
+type Direction = 'arrival' | 'departure' | 'staying';
+
 function DayList({
   heading,
   bookings,
@@ -519,7 +544,7 @@ function DayList({
   /** How the day reads in a sentence: "today", "tomorrow", or "on Wed 3 Mar". */
   when: string;
   turnoverRoomIds: Set<string>;
-  direction: 'arrival' | 'departure';
+  direction: Direction;
   /** The one primary action, repeated here only where it helps. */
   action?: ReactNode;
   mayBook?: boolean;
@@ -534,7 +559,14 @@ function DayList({
   /** Whether each room is ready, for arrivals still to check in. */
   readiness?: Readiness;
 }) {
-  const noun = direction === 'arrival' ? 'arrivals' : 'departures';
+  const empty = {
+    arrival: { title: `No arrivals ${when}`, text: 'Nobody is due to check in.' },
+    departure: { title: `No departures ${when}`, text: 'Nobody is due to check out.' },
+    staying: {
+      title: `No other guests staying ${when}`,
+      text: 'Guests who arrived on an earlier day and leave on a later one show here.',
+    },
+  }[direction];
 
   return (
     <section aria-label={`${heading} ${when}`} className="flex min-w-0 flex-col gap-3 lg:gap-4">
@@ -547,10 +579,10 @@ function DayList({
 
       {bookings.length === 0 ? (
         <EmptyState
-          title={`No ${noun} ${when}`}
+          title={empty.title}
           action={direction === 'arrival' && mayBook ? action : undefined}
         >
-          {direction === 'arrival' ? 'Nobody is due to check in.' : 'Nobody is due to check out.'}
+          {empty.text}
         </EmptyState>
       ) : (
         <ul className="flex min-w-0 flex-col gap-3">
@@ -597,7 +629,7 @@ function DayEntry({
   ready,
 }: {
   booking: Booking;
-  direction: 'arrival' | 'departure';
+  direction: Direction;
   turnover: boolean;
   onCheckIn?: (booking: Booking) => void;
   onCheckOut?: (booking: Booking) => void;
@@ -609,8 +641,12 @@ function DayEntry({
   const checkedIn = booking.checkedInAt !== null;
   const checkedOut = booking.checkedOutAt !== null;
   // Only a guest who was checked in can be checked out; the API holds that.
+  // A guest mid-stay is checked out from here only when leaving early, so
+  // that button is a quiet link rather than the departures' main action.
   const offerCheckOut = direction === 'departure' && onCheckOut !== undefined && checkedIn;
-  const offerCheckIn = direction === 'arrival' && onCheckIn !== undefined;
+  const offerEarlyCheckOut =
+    direction === 'staying' && onCheckOut !== undefined && checkedIn && !checkedOut;
+  const offerCheckIn = direction !== 'departure' && onCheckIn !== undefined;
   // A bill is for a guest who is staying or leaving, not one still to arrive.
   const offerBill = onBill !== undefined && (direction === 'departure' || checkedIn);
 
@@ -619,7 +655,7 @@ function DayEntry({
       className={`rounded-2xl border bg-porcelain px-4 py-3.5 transition-colors ${
         checkedOut
           ? 'border-sand-deep/50 bg-porcelain/70'
-          : checkedIn && direction === 'arrival'
+          : checkedIn && direction !== 'departure'
             ? 'border-lagoon/30'
             : 'border-sand-deep/70'
       }`}
@@ -659,7 +695,9 @@ function DayEntry({
           <p className="mt-1.5 text-sm text-ink-soft">
             {direction === 'arrival'
               ? `${nightsLabel(booking.nights)} · leaves ${formatStayDate(booking.departure, { year: false })}`
-              : `arrived ${formatStayDate(booking.arrival, { year: false })} · ${nightsLabel(booking.nights)}`}
+              : direction === 'staying'
+                ? `arrived ${formatStayDate(booking.arrival, { year: false })} · leaves ${formatStayDate(booking.departure, { year: false })}`
+                : `arrived ${formatStayDate(booking.arrival, { year: false })} · ${nightsLabel(booking.nights)}`}
           </p>
 
           {/* Where it came from, and the channel's own number under it. Recorded
@@ -717,7 +755,7 @@ function DayEntry({
             <span className="text-xs text-ink-soft">Not checked in</span>
           )}
 
-          {direction === 'arrival' && checkedIn && !checkedOut && (
+          {direction !== 'departure' && checkedIn && !checkedOut && (
             <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-end">
               <CheckedInBadge at={booking.checkedInAt!} />
               {onCheckIn && (
@@ -729,7 +767,23 @@ function DayEntry({
                   View details
                 </button>
               )}
+              {offerEarlyCheckOut && (
+                <button
+                  type="button"
+                  onClick={() => onCheckOut!(booking)}
+                  aria-label={`Check out ${booking.guestName} early`}
+                  className="rounded text-sm font-medium text-ink-soft underline decoration-ink-soft/40 underline-offset-2 hover:text-ink focus-ring"
+                >
+                  Leaving early? Check out
+                </button>
+              )}
             </div>
+          )}
+
+          {/* A guest mid-stay nobody checked in, on a day it cannot be done
+              from here (tomorrow's view). */}
+          {direction === 'staying' && !checkedIn && !onCheckIn && (
+            <span className="text-xs text-ink-soft">Not checked in</span>
           )}
 
           {offerCheckIn && !checkedIn && (
