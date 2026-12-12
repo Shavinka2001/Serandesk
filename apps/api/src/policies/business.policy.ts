@@ -200,6 +200,21 @@ export class BusinessPolicy {
     );
   }
 
+  /**
+   * Only an Owner records a stay that has already ended: a booking whose
+   * departure has passed, its check-in after the fact, and cancelling a past
+   * stay nobody checked in. It rewrites the villa's history - the reports,
+   * the takings - so it is the owner's to do, never the desk's.
+   *
+   * Not enforced by `@Can` alone: Reception may still book, check in and
+   * cancel stays that are not over. The routes ask this ability as well and
+   * pass the answer down, where the stay's dates decide whether it matters.
+   */
+  async recordPastStays(user: AuthUser | null, businessId: string): Promise<boolean> {
+    const membership = await this.activeMembership(user, businessId);
+    return membership?.role === MembershipRole.OWNER;
+  }
+
   /** Only an Owner reopens a final bill: it changes what a guest was given. */
   async reopenBills(user: AuthUser | null, businessId: string): Promise<boolean> {
     const membership = await this.activeMembership(user, businessId);

@@ -1883,9 +1883,17 @@ function StaySheet({
   const checkedOut = booking.checkedOutAt !== null;
   // The same windows the bookings list uses, so nothing here is offered only
   // to be refused.
+  //
+  // A stay that is over is the Owner's alone: checking it in records a past
+  // stay after the fact, and cancelling it removes one entered by mistake or
+  // a guest who never came.
+  const { role } = useWorkspace();
+  const owner = role === "OWNER";
+  const ended = booking.departure <= today;
   const mayCheckIn =
-    !checkedIn && booking.arrival <= today && booking.departure > today;
-  const cancellable = mayCancel && !booking.imported && !checkedIn;
+    !checkedIn && booking.arrival <= today && (!ended || owner);
+  const cancellable =
+    mayCancel && !booking.imported && !checkedIn && (!ended || owner);
   const changeable = mayChange && stayChanges(booking, today) !== null;
 
   const [confirming, setConfirming] = useState(false);
@@ -1967,9 +1975,11 @@ function StaySheet({
             <Notice tone="attention" title="Not checked in yet">
               This guest was due on{" "}
               {formatStayDate(booking.arrival, { year: false })}.{" "}
-              {mayCheckIn
+              {!ended
                 ? "Check them in when they arrive."
-                : "Their stay is over without a check-in."}
+                : mayCheckIn
+                  ? "Their stay is over without a check-in. If they did stay, record it: check them in, then settle the bill and check them out. If they never came, cancel the booking."
+                  : "Their stay is over without a check-in."}
             </Notice>
           </div>
         )}

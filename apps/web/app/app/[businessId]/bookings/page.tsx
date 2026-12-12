@@ -171,6 +171,15 @@ function BookingsScreen() {
   /** The booking just made, when it has a number to send its confirmation to. */
   const [justBooked, setJustBooked] = useState<Booking | null>(null);
 
+  /**
+   * A stay the Owner has just recorded after it ended, while it still needs
+   * its check-in and its check-out. Ended stays are not on the upcoming list,
+   * so the steps are offered here, beside the message that confirms it.
+   */
+  const [pastStay, setPastStay] = useState<Booking | null>(null);
+  const [pastStep, setPastStep] = useState<'check-in' | 'check-out' | null>(null);
+  const closePastStep = useCallback(() => setPastStep(null), []);
+
   /** The guest whose WhatsApp sheet is open, if any. */
   const [messaging, setMessaging] = useState<{ booking: Booking; kind?: MessageKind } | null>(null);
   const closeMessaging = useCallback(() => setMessaging(null), []);
@@ -194,6 +203,7 @@ function BookingsScreen() {
         : current,
     );
     setJustBooked((current) => (current?.id === next.id ? next : current));
+    setPastStay((current) => (current?.id === next.id ? next : current));
   }, []);
 
   const arrivalInput = useRef<HTMLInputElement>(null);
@@ -368,7 +378,13 @@ function BookingsScreen() {
     const from = options.dates?.arrival ?? arrival;
     const to = options.dates?.departure ?? departure;
     const arrivalFault = arrivalProblem(from);
-    const departureFault = departureProblem(from, to);
+    // A stay already over is a past stay, which only the Owner records. The
+    // API refuses it too; saying so here spares a search that leads nowhere.
+    const departureFault =
+      departureProblem(from, to) ??
+      (role !== 'OWNER' && today && to <= today
+        ? 'This stay has already ended. Only the Owner can record a past stay.'
+        : undefined);
 
     setArrivalError(arrivalFault);
     setDepartureError(departureFault);
@@ -506,13 +522,19 @@ function BookingsScreen() {
           ? ` Room charge ${priceText(quoted.total, quoted.currency)} is on the bill.`
           : '';
 
-      setJustBooked(booking.guestPhone ? booking : null);
+      const past = Boolean(today) && booking.departure <= today && booking.checkedInAt === null;
+      setPastStay(past ? booking : null);
+      setPastStep(null);
+      setJustBooked(booking.guestPhone && !past ? booking : null);
       setSaved(
         duplicate
           ? `${booking.guestName} was already booked into ${booking.roomName} from ` +
               `${formatStayDate(booking.arrival)}. It is on the list below.${via}`
           : `${booking.guestName} is booked into ${booking.roomName} from ` +
-              `${formatStayDate(booking.arrival)} to ${formatStayDate(booking.departure)}.${via}${charge}`,
+              `${formatStayDate(booking.arrival)} to ${formatStayDate(booking.departure)}.${via}${charge}` +
+              (past
+                ? ' This stay has already ended: check the guest in, then settle the bill and check them out, to finish recording it.'
+                : ''),
       );
 
       const next = await load();
@@ -963,7 +985,15 @@ function BookingsScreen() {
           <Notice
             tone="calm"
             action={
-              justBooked && justBooked.status === 'CONFIRMED' ? (
+              pastStay && pastStay.status === 'CONFIRMED' && pastStay.checkedOutAt === null ? (
+                pastStay.checkedInAt === null ? (
+                  <SmallButton onClick={() => setPastStep('check-in')}>Check in guest</SmallButton>
+                ) : (
+                  <SmallButton onClick={() => setPastStep('check-out')}>
+                    Settle the bill and check out
+                  </SmallButton>
+                )
+              ) : justBooked && justBooked.status === 'CONFIRMED' ? (
                 <SmallButton onClick={() => setMessaging({ booking: justBooked })}>
                   <WhatsAppIcon className="size-4 text-[#1f8f4e]" />
                   Send confirmation on WhatsApp
@@ -1011,6 +1041,37 @@ function BookingsScreen() {
           }}
           onMessage={openMessaging}
           onBill={setBilling}
+        />
+      )}
+
+      {pastStay && pastStep === 'check-in' && (
+        <CheckInSheet
+          businessId={businessId}
+          booking={pastStay}
+          onClose={closePastStep}
+          onSaved={applyBooking}
+        />
+      )}
+
+      {pastStay && pastStep === 'check-out' && (
+        <CheckOutSheet
+          businessId={businessId}
+          booking={pastStay}
+          onClose={closePastStep}
+          onChanged={(next) => {
+            applyBooking(next);
+            if (next.checkedOutAt !== null) {
+              setSaved(`${next.guestName}'s stay in ${next.roomName} is recorded and checked out.`);
+            }
+          }}
+          onOpenBill={(next) => {
+            setPastStep(null);
+            setBilling(next);
+          }}
+          onSendWhatsApp={(next, kind) => {
+            setPastStep(null);
+            setMessaging({ booking: next, kind });
+          }}
         />
       )}
 

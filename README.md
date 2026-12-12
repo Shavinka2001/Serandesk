@@ -161,7 +161,7 @@ API on every protected request:
 | Role | Level | May |
 | --- | --- | --- |
 | Platform Super Admin | platform | List businesses, suspend and activate them |
-| Owner | business | Everything Reception may, plus manage the team, add rooms, set up channel calendars, read the reports and read the activity log |
+| Owner | business | Everything Reception may, plus manage the team, add rooms, set up channel calendars, read the reports, read the activity log and record past stays |
 | Reception | business | Enter the workspace, see the business name and role, read the rooms, and take, read and cancel bookings |
 | Housekeeping | business | Enter a villa's workspace, read the rooms, and read and move rooms along the housekeeping board. Nothing about guests: no bookings, bills, messages or prices |
 
@@ -414,6 +414,24 @@ Rules that the API enforces, not the interface:
   - The month is in the address (`?month=2026-11`), so Back, reload and a
     shared link open the same month. **Download CSV** gives the whole month
     to the accountant.
+- **Past stays (Owner).** A direct booking nobody entered while the guest
+  was here is recorded after they left, by the Owner alone
+  (`recordPastStays`). Reception keeps the ordinary rules.
+  - The Owner books it with its real dates on **New booking**; a stay whose
+    departure is today or earlier is refused to anyone else (403). The same
+    exclusion constraint and block check apply, so a past stay cannot land on
+    nights another guest held.
+  - The message that confirms it offers **Check in guest**, then **Settle the
+    bill and check out**: the ordinary check-in, bill and check-out sheets.
+    On the calendar, an ended stay without a check-in offers the same to the
+    Owner.
+  - A check-out of a stay that ended before today leaves the housekeeping
+    board alone - that room was cleaned long ago and may hold another guest.
+    A guest leaving today still marks it to clean.
+  - The Owner may cancel an ended stay nobody checked in: one entered by
+    mistake, or a guest who never came.
+  - The audit entries carry `pastStay: true`, and the Activity log says
+    "recorded after the stay".
 - **Cancelled stays.** **Cancelled stays** on the Bookings screen lists
   every cancelled booking, latest first, for the Owner and Reception: the
   room and dates, who cancelled it and when (or that the channel withdrew

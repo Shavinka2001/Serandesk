@@ -194,7 +194,7 @@ describe('booking cancellation', () => {
     expect(row.status).toBe('CONFIRMED');
   });
 
-  it('refuses a stay that has already ended', async () => {
+  it('refuses Reception a stay that has already ended', async () => {
     const villa = await makeVilla();
     const propertyId = (
       await ctx.prisma.room.findUniqueOrThrow({ where: { id: villa.roomId } })
@@ -211,7 +211,14 @@ describe('booking cancellation', () => {
       },
     });
 
-    const response = await villa.client.post(cancel(villa.businessId, past.id));
+    // The Owner may cancel a past stay nobody checked in (past-stays spec);
+    // the desk may not.
+    const email = uniqueEmail('reception');
+    const { token } = await inviteReception(ctx, villa.client, villa.businessId, email);
+    const reception = await createVerifiedUser(ctx, { email });
+    await reception.client.post('/invitations/accept', { token });
+
+    const response = await reception.client.post(cancel(villa.businessId, past.id));
     expect(response.status).toBe(409);
 
     const row = await ctx.prisma.booking.findUniqueOrThrow({ where: { id: past.id } });

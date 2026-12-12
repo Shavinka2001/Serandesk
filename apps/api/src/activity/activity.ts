@@ -120,7 +120,7 @@ export function detailsOf(
     case 'booking.created':
       return pick('arrival', 'departure', 'source');
     case 'booking.cancelled':
-      return pick('arrival', 'departure', 'channel');
+      return pick('arrival', 'departure', 'channel', 'pastStay');
     case 'booking.imported':
     case 'booking.rescheduled':
       return pick('arrival', 'departure', 'channel');
@@ -146,9 +146,9 @@ export function detailsOf(
     }
     case 'booking.checked_in':
     case 'booking.check_in_corrected':
-      return pick('adults', 'children');
+      return pick('adults', 'children', 'pastStay');
     case 'booking.checked_out':
-      return pick('balanceDue', 'early');
+      return pick('balanceDue', 'early', 'pastStay');
     case 'room_block.created':
       return pick('start', 'end', 'reason');
     case 'room_block.removed':

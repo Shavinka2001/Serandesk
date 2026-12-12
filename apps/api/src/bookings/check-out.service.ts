@@ -232,7 +232,12 @@ export class CheckOutService {
         });
 
         // The guest has left the room: it needs cleaning before the next one.
-        await markRoomDirty(tx, stay.roomId, actor.id);
+        // Not for a stay that ended before today - a past stay recorded after
+        // the fact, or a check-out pressed days late. That room was cleaned
+        // long ago and may hold another guest now; marking it dirty would
+        // send housekeeping to a room that is ready or occupied.
+        const departedEarlier = toIsoDate(row.departure_date) < today;
+        if (!departedEarlier) await markRoomDirty(tx, stay.roomId, actor.id);
 
         await this.audit.record(
           {
@@ -245,6 +250,7 @@ export class CheckOutService {
               invoiceNumber,
               balanceDue: due,
               early: toIsoDate(row.departure_date) > today,
+              ...(departedEarlier ? { pastStay: true } : {}),
             },
           },
           tx,

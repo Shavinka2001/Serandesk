@@ -118,7 +118,7 @@ export function sentenceOf(entry: ActivityEntry): Sentence {
     case 'booking.cancelled':
       return entry.automatic
         ? line('withdrew the stay of', guest, where)
-        : line('cancelled the stay of', guest, where);
+        : line('cancelled the stay of', guest, [where, d.pastStay === true ? 'after the stay' : null].filter(Boolean).join(' · ') || null);
     case 'booking.changed': {
       const parts: string[] = [];
       if (str('fromRoom') || str('toRoom')) parts.push(`${str('fromRoom') ?? 'a room'} → ${str('toRoom') ?? 'a room'}`);
@@ -139,11 +139,11 @@ export function sentenceOf(entry: ActivityEntry): Sentence {
       const adults = num('adults');
       const children = num('children');
       const party = adults === null ? null : [plural(adults, 'adult'), children ? plural(children, 'child', 'children') : null].filter(Boolean).join(', ');
-      return line(entry.action === 'booking.checked_in' ? 'checked in' : 'corrected the check-in of', guest, [entry.room?.name ?? null, party].filter(Boolean).join(' · ') || null);
+      return line(entry.action === 'booking.checked_in' ? 'checked in' : 'corrected the check-in of', guest, [entry.room?.name ?? null, party, d.pastStay === true ? 'recorded after the stay' : null].filter(Boolean).join(' · ') || null);
     }
     case 'booking.checked_out': {
       const due = num('balanceDue');
-      const notes = [entry.room?.name ?? null, d.early === true ? 'left early' : null, due && due > 0 ? `${formatMoney(due)} still due` : null];
+      const notes = [entry.room?.name ?? null, d.early === true ? 'left early' : null, d.pastStay === true ? 'recorded after the stay' : null, due && due > 0 ? `${formatMoney(due)} still due` : null];
       return line('checked out', guest, notes.filter(Boolean).join(' · ') || null);
     }
     case 'booking.check_out_undone':

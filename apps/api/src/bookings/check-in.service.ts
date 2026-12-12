@@ -96,6 +96,7 @@ export class CheckInService {
     businessId: string,
     bookingId: string,
     input: CheckInInput,
+    options: { mayRecordPast?: boolean } = {},
   ): Promise<{ booking: BookingSummary; checkIn: CheckInRecord; firstCheckIn: boolean }> {
     const stay = await this.requireStay(businessId, bookingId);
     const today = todayInZone(stay.timezone);
@@ -132,12 +133,17 @@ export class CheckInService {
             `This stay starts on ${formatLongDate(arrival)}. Check-in opens that day.`,
           );
         }
-        if (departure <= today) {
+        // A stay that is over is checked in only to record it after the fact
+        // - a direct booking nobody entered while the guest was here - and
+        // that is the Owner's to do (`recordPastStays`).
+        if (departure <= today && !options.mayRecordPast) {
           throw new ConflictException(
-            'This stay has already ended, so the guest cannot be checked in now.',
+            'This stay has already ended. Only the Owner can record a past stay.',
           );
         }
       }
+
+      const recordedLate = !existing && departure <= today;
 
       const companions = input.companions as unknown as Prisma.InputJsonValue;
 
@@ -200,6 +206,7 @@ export class CheckInService {
             roomId: stay.roomId,
             adults: input.adults,
             children: input.children,
+            ...(recordedLate ? { pastStay: true } : {}),
           },
         },
         tx,

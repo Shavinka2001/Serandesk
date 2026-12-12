@@ -65,6 +65,7 @@ export class BookingsController {
   constructor(
     private readonly bookings: BookingsService,
     private readonly cancelledStays: CancelledStaysService,
+    private readonly policy: BusinessPolicy,
   ) {}
 
   /**
@@ -235,8 +236,7 @@ export class BookingsController {
     @CurrentUser() actor: AuthUser,
   ) {
     const businessId = requireUuid(businessIdParam, 'businessId');
-
-    return this.bookings.create(actor, businessId, {
+    const input = {
       roomId: requireUuidField(body, 'roomId'),
       guestName: requireString(body, 'guestName', { min: 1, max: 80 }),
       arrival: requireIsoDate(
@@ -251,7 +251,10 @@ export class BookingsController {
       channelReference: optionalString(body, 'channelReference', { max: 60 }),
       guestPhone: optionalPhone((body as Record<string, unknown> | null)?.guestPhone),
       requestKey: requireUuidField(body, 'requestKey'),
-    });
+    };
+    const mayRecordPast = await this.policy.recordPastStays(actor, businessId);
+
+    return this.bookings.create(actor, businessId, input, { mayRecordPast });
   }
 
   /**
@@ -301,7 +304,9 @@ export class BookingsController {
    * Owner and Reception may both do it. The booking is kept, marked
    * CANCELLED, and drops off the upcoming list and the front desk. Repeating
    * the call is safe: an already cancelled booking answers 200 with
-   * `alreadyCancelled: true`. A stay that has already ended is a 409.
+   * `alreadyCancelled: true`. A stay that has already ended is a 409, except
+   * for the Owner when nobody checked the guest in: a past stay recorded by
+   * mistake, or a guest who never came.
    */
   @Can(BusinessPolicy, 'cancelBooking', (context) => [
     context.switchToHttp().getRequest().params.businessId,
@@ -316,7 +321,9 @@ export class BookingsController {
     const businessId = requireUuid(businessIdParam, 'businessId');
     const bookingId = requireUuid(bookingIdParam, 'bookingId');
 
-    return this.bookings.cancel(actor, businessId, bookingId);
+    const mayRecordPast = await this.policy.recordPastStays(actor, businessId);
+
+    return this.bookings.cancel(actor, businessId, bookingId, { mayRecordPast });
   }
 }
 

@@ -16,7 +16,10 @@ import type { AuthUser } from '../auth/auth.types.js';
  */
 @Controller('businesses/:businessId/bookings/:bookingId/check-in')
 export class CheckInController {
-  constructor(private readonly checkIns: CheckInService) {}
+  constructor(
+    private readonly checkIns: CheckInService,
+    private readonly policy: BusinessPolicy,
+  ) {}
 
   /** The stay, and what was recorded at check-in (null until it happens). */
   @Can(BusinessPolicy, 'checkIn', (context) => [
@@ -40,7 +43,9 @@ export class CheckInController {
    * leaves the same record. `firstCheckIn` says which of the two happened.
    *
    * A form with faults answers 400 with `errors`, one sentence per field, all
-   * at once. A stay that has not started, has ended or was cancelled is 409.
+   * at once. A stay that has not started or was cancelled is 409, and so is
+   * one that has ended - unless the caller is the Owner, who may record a
+   * past stay after the fact.
    */
   @Can(BusinessPolicy, 'checkIn', (context) => [
     context.switchToHttp().getRequest().params.businessId,
@@ -56,6 +61,9 @@ export class CheckInController {
     const businessId = requireUuid(businessIdParam, 'businessId');
     const bookingId = requireUuid(bookingIdParam, 'bookingId');
 
-    return this.checkIns.save(actor, businessId, bookingId, parseCheckIn(body));
+    const input = parseCheckIn(body);
+    const mayRecordPast = await this.policy.recordPastStays(actor, businessId);
+
+    return this.checkIns.save(actor, businessId, bookingId, input, { mayRecordPast });
   }
 }

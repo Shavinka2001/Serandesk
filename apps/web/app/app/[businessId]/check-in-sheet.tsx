@@ -33,6 +33,7 @@ import {
   type ApiFailure,
 } from '@/lib/messages';
 import { Button, Field, LoadFailure, Notice, SmallButton, Spinner } from '@/app/components/ui';
+import { useWorkspace } from '@/app/components/workspace';
 
 /**
  * Checking a guest in, in a sheet that slides over the screen it was opened
@@ -327,7 +328,12 @@ function CheckInBody({
 
   // Whether the window for a first check-in is open, by the villa's calendar.
   const notYet = !record && booking.arrival > today;
-  const over = !record && booking.departure <= today;
+  // A stay that is over is checked in only to record it after the fact, and
+  // only the Owner does that; the API holds the same rule.
+  const { role } = useWorkspace();
+  const ended = !record && booking.departure <= today;
+  const recordingPast = ended && role === 'OWNER';
+  const over = ended && !recordingPast;
   const cancelled = booking.status === 'CANCELLED';
 
   // Kept for this tab as it is typed, and dropped once it matches what is
@@ -433,7 +439,7 @@ function CheckInBody({
             ? 'This booking has been cancelled, so the guest cannot be checked in.'
             : notYet
               ? `This stay starts on ${formatStayDate(booking.arrival)}. Check-in opens that day.`
-              : 'This stay has already ended, so the guest cannot be checked in now.'}
+              : 'This stay has already ended. Only the Owner can record a past stay.'}
         </Notice>
       </div>
     );
@@ -459,6 +465,13 @@ function CheckInBody({
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
         <div className="flex flex-col gap-7">
+          {recordingPast && (
+            <Notice tone="attention" title="Recording a past stay">
+              This stay ended on {formatStayDate(booking.departure)}. Enter the
+              guest&rsquo;s details as they were, then settle the bill and check
+              them out. The housekeeping board is left as it is.
+            </Notice>
+          )}
           {showRestored && (
             <Notice
               tone="calm"

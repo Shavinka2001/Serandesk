@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -474,10 +475,23 @@ export class BookingsService {
       guestPhone: string | null;
       requestKey: string;
     },
+    options: { mayRecordPast?: boolean } = {},
   ): Promise<{ booking: BookingSummary; duplicate: boolean }> {
     const business = await this.requireVillaBusiness(businessId);
     this.requireStay(input.arrival, input.departure);
     this.requireChannelReference(input.source, input.channelReference);
+
+    // A stay whose last night has passed is a past stay being recorded after
+    // the fact, and only the Owner records those (`recordPastStays`). A guest
+    // who arrived yesterday and is still here is an ordinary booking.
+    if (
+      input.departure <= todayInZone(business.timezone) &&
+      !options.mayRecordPast
+    ) {
+      throw new ForbiddenException(
+        'This stay has already ended. Only the Owner can record a past stay.',
+      );
+    }
 
     // Room ownership, proved here and never taken from the request.
     // Membership of this business has already been established by the policy;
@@ -633,6 +647,7 @@ export class BookingsService {
     actor: AuthUser,
     businessId: string,
     bookingId: string,
+    options: { mayRecordPast?: boolean } = {},
   ): Promise<{ booking: BookingSummary; alreadyCancelled: boolean }> {
     const business = await this.requireVillaBusiness(businessId);
 
@@ -672,8 +687,12 @@ export class BookingsService {
       );
     }
 
+    // An ended stay is history. The Owner may still cancel one nobody
+    // checked in - a past stay recorded by mistake, or a guest who never
+    // came - and the check-in test below refuses any other.
     const today = todayInZone(business.timezone);
-    if (toIsoDate(booking.departureDate) <= today) {
+    const ended = toIsoDate(booking.departureDate) <= today;
+    if (ended && !options.mayRecordPast) {
       throw new ConflictException(
         'This stay has already ended, so it cannot be cancelled.',
       );
@@ -720,6 +739,7 @@ export class BookingsService {
             roomId: booking.roomId,
             arrival: toIsoDate(booking.arrivalDate),
             departure: toIsoDate(booking.departureDate),
+            ...(ended ? { pastStay: true } : {}),
           },
         },
         tx,

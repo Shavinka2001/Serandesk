@@ -274,7 +274,7 @@ describe('guest check-in', () => {
       expect(response.status).toBe(200);
     });
 
-    it('refuses a stay that has ended', async () => {
+    it('refuses Reception a stay that has ended', async () => {
       const villa = await makeVilla();
       const room = await ctx.prisma.room.findUniqueOrThrow({ where: { id: villa.roomId } });
       const past = await ctx.prisma.booking.create({
@@ -288,7 +288,13 @@ describe('guest check-in', () => {
         },
       });
 
-      const response = await villa.client.put(checkInPath(villa.businessId, past.id), form());
+      // The Owner may record a past stay (past-stays spec); the desk may not.
+      const email = uniqueEmail('reception');
+      const { token } = await inviteReception(ctx, villa.client, villa.businessId, email);
+      const reception = await createVerifiedUser(ctx, { email });
+      await reception.client.post('/invitations/accept', { token });
+
+      const response = await reception.client.put(checkInPath(villa.businessId, past.id), form());
       expect(response.status).toBe(409);
       expect(response.body.message).toMatch(/already ended/);
     });
